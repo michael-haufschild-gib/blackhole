@@ -100,22 +100,35 @@ try {
   await page.locator('#settings-button').click()
   await page.locator('#quality button').last().click()
   await page.locator('#renderer').filter({ hasText: 'WebGPU' }).waitFor()
-  const doppler = page.getByRole('slider', { name: 'Doppler color' })
+  const defaults = { Exposure: 35, Bloom: 170, 'Disk light': 130, Stars: 150, 'Doppler color': 100 }
+  async function checkDefaults() {
+    for (const [name, percent] of Object.entries(defaults)) {
+      const slider = page.getByRole('slider', { name, exact: true })
+      assert.equal(await slider.inputValue(), String(percent / 100), name)
+      assert.equal(await slider.getAttribute('aria-valuetext'), percent + '%', name)
+    }
+  }
   const spin = page.getByRole('slider', { name: 'Black hole spin' })
   assert.equal(await spin.inputValue(), '0.6')
-  assert.equal(await doppler.inputValue(), '0.45')
+  await checkDefaults()
   await shot('phone-settings')
   await spin.press('Home')
   assert.equal(await spin.inputValue(), '0')
   await spin.press('End')
   assert.equal(await spin.inputValue(), '0.999')
-  await doppler.press('Home')
-  assert.equal(await doppler.inputValue(), '0')
+  for (const name of Object.keys(defaults)) {
+    const slider = page.getByRole('slider', { name, exact: true })
+    await slider.press('Home')
+    assert.equal(await slider.inputValue(), name === 'Exposure' ? '0.25' : '0', name)
+  }
+  const doppler = page.getByRole('slider', { name: 'Doppler color' })
   await doppler.press('End')
   assert.equal(await doppler.inputValue(), '1')
+  await doppler.press('ArrowLeft')
+  assert.equal(await doppler.inputValue(), '0.95')
   await page.locator('#reset-settings').click()
   assert.equal(await spin.inputValue(), '0.6')
-  assert.equal(await doppler.inputValue(), '0.45')
+  await checkDefaults()
   await page.keyboard.press('Escape')
   await page.setViewportSize({ width: 1024, height: 768 })
   await open('/?gl', 'WebGL 2')

@@ -74,7 +74,7 @@ export class Hud {
   hidden = false
   quality: Quality = 'Auto'
   rate = 1
-  look = [1, 1, 1, 1, DEFAULT_DOPPLER, DEFAULT_SPIN]
+  look = [0.35, 1.7, 1.3, 1.5, DEFAULT_DOPPLER, DEFAULT_SPIN]
   get spin() {
     return this.look[5]
   }

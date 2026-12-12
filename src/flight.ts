@@ -28,7 +28,7 @@ export type Controls = {
 }
 
 const { sin, cos, hypot } = Math
-export const DEFAULT_DOPPLER = 0.45
+export const DEFAULT_DOPPLER = 1
 const OUTER_ORBIT = 72
 const ORBIT_INCLINE = 0.043
 const SURF_R = 8.8
