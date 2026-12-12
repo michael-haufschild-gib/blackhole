@@ -1,5 +1,5 @@
-// Unit of length = Schwarzschild radius. See docs in README.md for the
-// change of variables. The same atlas serves every pixel at every altitude.
+// Unit of length = Schwarzschild radius. This atlas holds radial orbits,
+// observer angles and the apsis correction in three consecutive regions.
 export const CRITICAL_B = 1.5 * Math.sqrt(3)
 export const LUT_SIZE = 1024
 export const OBSERVER_ROW = 768

@@ -1,8 +1,8 @@
 // Project angular separations through the complete inverse Jacobian of the
 // lens. The lens moves and duplicates stars. The camera's point spread is
 // round, even where the angular magnification is highly anisotropic.
-fn stars(uv:vec2f,dx:vec2f,dy:vec2f,latitude:f32) -> vec3f {
-  let bands = vec2f(410.0,205.0);
+fn stars(uv:vec2f,dx:vec2f,dy:vec2f,latitude:f32,count:f32) -> vec3f {
+  let bands = vec2f(count,0.5*count);
   let p = uv*bands;
   let cell = floor(p);
   var h = fract(cell.xyx*vec3f(0.1031,0.1030,0.0973));
@@ -16,15 +16,15 @@ fn stars(uv:vec2f,dx:vec2f,dy:vec2f,latitude:f32) -> vec3f {
   let radius2 = dot(jac,jac)/max(1e-19,area*area);
   let footprint = max(length(u),length(v));
   let unresolved = 1.0-smoothstep(0.07,0.21,footprint);
-  let magnitude = pow(seed.z,7.6)*latitude;
+  let magnitude = pow(seed.z,8.1)*latitude;
   let giant = magnitude*magnitude;
   let tint = mix(vec3f(0.497,0.749,1.0),vec3f(1.0,0.794,0.49),seed.y);
-  let spot = exp2(-2.1*radius2) + 0.038*giant*exp2(-0.13*radius2);
+  let spot = exp2(-1.92*radius2) + 0.028*giant*exp2(-0.156*radius2);
   return tint*(spot*unresolved*magnitude*(0.56+2.9*giant));
 }
 
 fn universe(dir:vec3f,dx:vec3f,dy:vec3f) -> vec3f {
-  let uv = vec2f(0.5+atan2(dir.x,-dir.z)/TAU, 0.5-asin(clamp(dir.y,-1.0,1.0))/PI);
+  let uv = vec2f(fract(0.6408521+atan2(dir.x,-dir.z)/TAU), 0.5-asin(clamp(dir.y,-1.0,1.0))/PI);
   let latitude = max(0.0001,length(dir.xz));
   let horizontal = vec3f(-dir.z,0.0,dir.x)/latitude;
   let vertical = cross(horizontal,dir);
@@ -32,9 +32,22 @@ fn universe(dir:vec3f,dx:vec3f,dy:vec3f) -> vec3f {
   let lat = -vertical/PI;
   let u = vec2f(dot(dx,lon),dot(dx,lat));
   let v = vec2f(dot(dy,lon),dot(dy,lat));
-  let span = max(length(u),length(v))*f32(textureDimensions(sky).x);
+  let dims = vec2f(textureDimensions(sky));
+  let span = max(length(u*dims),length(v*dims));
   let lod = log2(max(1.0,span));
-  let nebula = textureSampleLevel(sky,linearRepeat,uv,lod).rgb;
-  let lights = stars(uv,u,v,latitude);
-  return (pow(nebula,vec3f(1.84))*0.72+lights)*f.look.w;
+  // Longitude repeats but a footprint at either pole must not wrap
+  // onto light from the other hemisphere.
+  let edge = min(0.5,0.5*exp2(min(8.0,ceil(lod)))/dims.y);
+  let point = vec2f(uv.x,clamp(uv.y,edge,1.0-edge));
+  let nebula = textureSampleLevel(sky,linearRepeat,point,lod).rgb;
+  let giants = stars(uv,u,v,latitude,462.0);
+  let members = stars(uv,u,v,latitude,786.0);
+  let density = 0.034+0.34*smoothstep(0.024,0.23,nebula.g);
+  let lights = 0.69*giants + density*members;
+  // Near a caustic, a tiny patch of diffuse light can cover half the
+  // frame. Fade unresolved dust as the two derivatives become collinear.
+  let jacobian = abs(u.x*v.y-u.y*v.x);
+  let stretch = 1.0-smoothstep(0.0,0.18,jacobian/max(1e-12,dot(u,u)+dot(v,v)));
+  let diffuse = pow(nebula,vec3f(1.61))*1.16*(1.0-0.75*stretch);
+  return (diffuse+lights)*f.look.w;
 }

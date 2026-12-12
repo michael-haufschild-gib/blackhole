@@ -18,6 +18,8 @@ async function distant(compact) {
   const gpu = await createGPU(canvas, assets, () => { throw Error('WebGPU device lost') })
   const targets = captureVolumes(gpu, canvas)
   const { device, disk } = targets
+  const { checkAtlas } = await import('/tests/optics/atlas.mjs')
+  await checkAtlas(device, assets.atlas)
   const { width: w, height: h } = disk
   const bytesPerRow = Math.ceil(w * 8 / 256) * 256
   const buffer = device.createBuffer({

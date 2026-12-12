@@ -3,8 +3,8 @@
 // /tmp/galaxy public/galaxy.webp
 //
 // Longitude zero faces -Z. Latitude increases above the equator, towards +Y.
-// All fields use unit directions in 3D. An angular point spread function keeps
-// stars round near the poles. Intensities here are artistic, in sRGB units.
+// This map holds extended light. Resolved stars are projected from their
+// individual directions in sky.wgsl. Intensities here are artistic, in sRGB.
 #include <webp/encode.h>
 #include <algorithm>
 #include <cmath>
@@ -78,7 +78,7 @@ Sky sky(V d) {
     V q={d.x*.848f+d.y*.53f,lat,d.z};
     float w=fractal(q*3.5f,6,.55f);
     float v=fractal(q*6.f+V{33,4,0},6,.62f);
-    float slide=lat-.012f-.024f*w;
+    float slide=lat-.081f-.039f*w;
     V r=q+V{v*.033f,.024f*w,.027f*v};
     float vein=fractal(V{r.x,2*r.y,r.z}*9.f,7,.74f);
     float thin=fractal(V{r.z,3*r.y,r.x}*18.f,6,.71f);
@@ -87,19 +87,26 @@ Sky sky(V d) {
     float bulge=bell(slide/.135f);
     float arm=bell((slide+.019f*v)/.065f);
     float colorShift=fractal(q*3.f+V{.63f,51,9},4,.7f);
-    V blue={.59f,.86f,1.05f}, gold={1.08f,.84f,.62f};
+    V blue={.50f,.78f,1.03f}, gold={1.0f,.793f,.62f};
     V tint=mix(blue,gold,.36f+.63f*colorShift+.29f*w+.12f*vein);
-    float depth=std::max(0.f,.48f+vein*.58f+thin*.21f);
-    float lane=bell((slide-.009f+.017f*v)/.046f);
-    float shade=expf(-depth*(.40f*mist+.87f*bulge+2.16f*lane));
-    float light=(3.f*mist+14.f*bulge+20.f*arm+14.f*core)
-                *expf(.28f*w+.23f*thin+.36f*v)*shade;
+    float depth=std::max(0.f,.52f+vein*.67f+thin*.21f);
+    float lane=bell((slide-.009f+.028f*v)/.076f);
+    float shade=expf(-depth*(.64f*mist+.95f*bulge+2.94f*lane));
+    float light=(6.f*mist+16.f*bulge+26.f*arm+16.f*core)
+                *expf(.37f*w+.19f*thin+.4f*v)*shade;
     float dust=fractal(r*11.4f+V{1,3,23},6,.68f);
     float wisps=powf(sat(.22f+.33f*dust+.18f*v),2.8f);
     V gas=mix(blue,gold,.49f+.7f*colorShift-.22f*thin);
-    float filaments=wisps*(7.f+26.f*mist+22.f*bulge)*(.48f+.67f*shade);
-    V background=V{3.3f,4.f,5.5f}*(.9f+.19f*w+.05f*dust+.17f*v);
-    V color=background + tint*light + gas*filaments;
+    float filaments=wisps*(12.f+35.f*mist+23.f*bulge)*(.21f+.81f*shade);
+    // Warm hydrogen along the rims of the cold dust. The absorption
+    // and reflection layers have independent scales and orientations.
+    float rim=fractal(r*25.f+V{79,7,0},6,.72f);
+    float cloud=fractal(V{d.x,d.y*1.45f,d.z}*5.4f+V{2,5,9},7,.72f);
+    float veil=powf(sat(.24f+.32f*cloud-.12f*rim),3.f);
+    float red=bell((vein+.34f*rim+.23f)/.22f)*sat(.28f+.6f*cloud)*mist;
+    V background=V{3.f,4.f,6.f}*(.86f+.19f*w+.05f*dust+.17f*v);
+    V color=background + tint*light + gas*filaments + V{28,6,3}*red
+            + V{11,26,36}*(veil*expf(-.69f*depth));
     float stellar=.007f+.006f*mist+.0043f*light+.0022f*filaments;
     return {color,stellar};
 }
@@ -133,7 +140,9 @@ void glow(float x,float y,float sigma,V rgb) {
     }
 }
 void star(float x,float y,float power,float temp) {
-    V color=temperature(temp)*power;
+    // Only faint unresolved starlight belongs in the texture. Bright
+    // point sources would turn into long bars at the Einstein ring.
+    V color=temperature(temp)*std::min(18.f,.41f*power);
     float radius=.49f+.12f*rnd()+.00145f*power;
     glow(x,y,radius,color);
     if(power>32) glow(x,y,radius*2.5f,color*.085f);
@@ -224,7 +233,7 @@ int main(int argc, char** argv) {
     for(auto p:pixels) {
         float dither=.5f+(rnd()-.5f)*.70f;
         for(auto c:{p.color.x,p.color.y,p.color.z})
-            rgb.push_back(std::clamp(c+dither,0.f,255.f));
+            rgb.push_back(std::clamp(98.f*(1.f-expf(-c/83.f))+dither,0.f,255.f));
     }
     uint8_t *out=nullptr;
     size_t size=WebPEncodeRGB(rgb.data(),width,height,width*3,94,&out);

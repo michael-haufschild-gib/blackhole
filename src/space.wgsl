@@ -23,8 +23,11 @@ const BC = 2.59807621135;
 
 // Manual interpolation preserves R32F precision without optional GPU features.
 fn path(p: vec2f) -> f32 {
-  let q = vec2i(p);
-  let t = fract(p);
+  // Tangent rays land on the final column. Interpolate the last full
+  // cell with weight one and keep the turning-angle row separate.
+  let coord = clamp(p,vec2f(0.0),vec2f(1023.0,1022.0));
+  let q = min(vec2i(coord),vec2i(1022,1021));
+  let t = coord-vec2f(q);
   return mix(mix(textureLoad(paths,q,0).x,textureLoad(paths,q+vec2i(1,0),0).x,t.x),
              mix(textureLoad(paths,q+vec2i(0,1),0).x,textureLoad(paths,q+vec2i(1,1),0).x,t.x),t.y);
 }
