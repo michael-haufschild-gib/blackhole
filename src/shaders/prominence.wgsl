@@ -97,28 +97,36 @@ fn project(dir:vec3f) -> vec3f {
   // Keep some lower currents at the foot of each arch. The knots
   // travel along their parent strand, independent of camera mode.
   let raised = smoothstep(0.17,0.55,seed.x);
-  let arch = raised*select(0.33,1.0,strand%3u!=2u);
+  let arch = raised*select(0.27,1.0,strand%3u!=2u);
   let size = 0.56+0.44*parcel.z;
   let span = mix((0.037+0.035*parcel.x)*size*(1.0+0.52*spread.x),
-                 (0.037+0.066*seed.z)*(1.0+0.11*spread.x),arch);
-  let lift = mix((0.010+0.041*age)*size*(1.0+0.83*spread.z),
-                 (0.017+0.047*parcel.z+0.054*age)*(1.0+0.12*spread.z),arch);
+                 (0.037+0.066*seed.z)*(1.0+0.62*spread.x),arch);
+  let uplift = 0.83*(parcel.y-0.5)+1.0;
+  let lift = uplift*mix((0.010+0.041*age)*size*(1.0+0.83*spread.z),
+                 (0.016+0.054*parcel.z+0.044*age)*(0.94+0.53*spread.z),arch);
   let lean = (0.043+0.086*arch)*(parcel.y-0.5);
-  let drift = mix((0.032+0.042*ray.z)*age+0.019*spread.y,
-                  (0.009+0.092*age+0.041*seed.y)+0.011*spread.y,arch);
-  let torque = 0.018*spread.x+arch*0.066*(seed.z-0.5);
+  // A hot crest outruns its base. Advection tilts it downstream,
+  // while differential rotation stretches its two feet apart.
+  let drift = arch*(0.19*spread.z+0.282*age*(0.39+0.72*parcel.z))
+            + mix((0.032+0.042*ray.z)*age+0.019*spread.y,
+                  0.009+0.092*age+0.041*seed.y+0.039*spread.y,arch);
+  let torque = 0.024*spread.x+arch*(0.19*(seed.z-0.5)+0.23*(age-0.43));
   let turn = 3.6+1.13*arch;
-  let amplitude = 0.0022+0.0072*arch;
-  let twist = turn*x+TAU*(seed.x-0.78*age)+(0.87+0.43*arch)*spread.z;
+  let amplitude = 0.0022+0.00936*arch;
+  let twist = turn*x+TAU*(seed.x-0.78*age)+(1.25+1.6*arch)*spread.z;
   let freq = 6.1+1.37*seed.y;
-  let ripples = freq*x - 8.4*age + 5.65*seed.z + 0.83*spread.x;
+  let ripples = freq*x - 8.4*age + 5.65*seed.z + 1.74*spread.x;
   let ripple = arch*0.0036*sin(ripples);
   let curl = ripple+amplitude*sin(twist);
-  let radialOffset = lean*x+0.011*spread.z+top*(torque+curl);
+  let radialOffset = lean*x+0.019*spread.z+top*(torque+curl);
   let shear = -1.5*omega*age*lifetime;
-  let fold = arch*0.074*(seed.y+0.08);
+  let fold = arch*0.113*(seed.y+0.27);
   let along = x*span+shear*radialOffset+top*(drift+fold*x);
-  let altitude = 0.013+top*(lift+curl);
+  let peak = 0.19*arch;
+  let rise = 3.17*x+3.7*seed.x-2.44*age;
+  let skew = 1.07*(parcel.z-0.45)+0.77*spread.z;
+  let ramp = 1.0+skew*x+peak*sin(rise);
+  let altitude = 0.012+top*(lift*ramp+curl);
   let plume = select(vec3f(0.0),vec3f(0.007,0.004,0.013)*(spark-vec3f(0.5,0.44,0.5)),knot);
 
   let horizontal = center+r*((along+plume.z)*tangent+radial*(radialOffset+plume.x));
@@ -128,20 +136,31 @@ fn project(dir:vec3f) -> vec3f {
   let normal = dot(delta,axis)*axis;
   let transverse = delta-normal;
   let bend = 0.75*dot(transverse,transverse)/(rEye*rEye);
-  let q = project(normal+transverse*sqrt(1.0-1.0/rEye)+bend*axis);
+  let k = sqrt(1.0-1.0/rEye);
+  let q = project(normal+transverse*k+bend*axis);
   // Differentiate the whole bend to preserve ribbon width even
   // on foreshortened loops and at the crest of the wave.
   let rippleSlope = arch*0.0036*freq*cos(ripples);
   let dh = -2.0*x*curl+top*(rippleSlope+amplitude*turn*cos(twist));
   let dr = lean-2.0*x*torque+dh;
   let slope = tangent*(span-2.0*x*drift+shear*dr+fold*(1.0-3.0*x*x))+radial*dr;
-  let direction = project(vec3f(slope.x,(dh-2.0*x*lift)*side,slope.y));
+  let dhdx = dh+lift*(top*(skew+3.17*peak*cos(rise))-2.0*x*ramp);
+  let vel = vec3f(slope.x,side*dhdx,slope.y);
+  let dirRadial = dot(vel,axis)*(1.0-k)+1.5*dot(transverse,vel)/(rEye*rEye);
+  let direction = project(k*vel+dirRadial*axis);
   let screen = q.xy/f.up.w;
   let d = direction.xy*q.z-q.xy*direction.z;
   let across = vec2f(-d.y,d.x)*inverseSqrt(max(1e-12,dot(d,d)));
   let edge = f32(vertex&1u)*2.0-1.0;
-  let widthScale = mix(0.0018+0.0045*ray.y*ray.y,0.00248+0.0063*ray.y,arch);
-  let width = max(widthScale*size*r,9.0*f.up.w*q.z/f.front.w);
+  let widthScale = mix(0.0018+0.0045*ray.y*ray.y,0.0036+0.0079*ray.y*ray.y,arch);
+  let targetWidth = max(widthScale*size*r*1.54*(0.71+0.64*top+0.23*sin(twist)),9.0*f.up.w*q.z/f.front.w);
+  let rate = length(d)/max(0.001,q.z);
+  // At a projected cusp even a correctly oriented normal can make
+  // neighboring strip edges cross. Bound width by local turn radius
+  // (proportional to projected speed squared) and fade near the lens.
+  let limit = 0.83*r*rate*rate;
+  let close = smoothstep(0.046,0.087,q.z/r);
+  let width = close*targetWidth*limit*inverseSqrt(max(1e-12,limit*limit+targetWidth*targetWidth));
   var xy = screen+edge*across*width/f.up.w;
   let coords = vec2f(edge,2.0*f32((vertex&3u)/2u)-1.0);
   if (knot) {
@@ -158,7 +177,7 @@ fn project(dir:vec3f) -> vec3f {
     xy = screen+vx*coords.x*lengthwise+vy*coords.y*radius;
   }
   let clip = vec4f(xy.x/f.right.w,xy.y,q.z*0.5,q.z);
-  let facing = smoothstep(0.007,0.025,length(d)/max(0.001,q.z));
+  let facing = smoothstep(0.015,0.077,rate);
   let visibility = facing*smoothstep(0.013,0.029,altitude)*smoothstep(0.099,0.19,q.z/r);
   let taper = exp2(-mix(82.0,9.0,arch)*max(altitude-0.023,0.0));
   // Estimate the remaining path beyond the near integral. Avoid
@@ -168,16 +187,22 @@ fn project(dir:vec3f) -> vec3f {
   let depth = max(0.0,length(delta)-0.068*rEye)*exp2(-1.32*h*h/(0.018*0.018));
   let transmission = power*exp2(-2.8*depth)*f.look.z;
   let wave = 0.53+0.459*sin(14.8*x+6.1*ray.z-15.2*age+1.41*cos(twist));
-  let shine = mix(1.0,1.45*wave*smoothstep(0.18,0.31,q.z/r),arch);
-  let intensity = shine*transmission*visibility*taper*(0.24+ray.x*ray.x);
+  let shine = mix(1.0,1.41*wave*smoothstep(0.18,0.31,q.z/r),arch);
+  let carried = x+0.68-1.8*age+0.51*(seed.y-0.5);
+  let breakup = 0.47+1.05*exp2(-5.7*carried*carried);
+  let ash = smoothstep(-0.67,0.86,x+0.23+0.91*(seed.z-0.5)+0.36*spread.x);
+  let survival = 1.14*(1.0-0.915*smoothstep(0.0,0.63,ash));
+  let spray = smoothstep(-0.01,0.48,air.x+air.y+0.93*spread.z+0.4*seed.z);
   if (knot) {
-    let glow = smoothstep(0.010,0.025,altitude+plume.y)*top*smoothstep(0.064,0.112,q.z/r);
+    let glow = survival*smoothstep(0.010,0.025,altitude+plume.y)*top*smoothstep(0.064,0.112,q.z/r);
     let hot = spark.z*spark.z*spark.z;
-    let value = transmission*glow*(0.07+20.2*hot)*(0.21+0.88*wave);
+    let value = transmission*glow*(0.07+16.97*hot)*(0.21+0.88*wave);
     return Strand(clip,vec4f(coords,-1.0,0.0),mix(vec3f(1.0,0.323,0.15),vec3f(0.99,0.89,0.86),spark.z)*value);
   }
-  let tint = mix(vec3f(1.0,0.23,0.055),vec3f(1.0,0.78,0.43),excitation*ray.z);
-  return Strand(clip,vec4f(edge,u,age,ray.x+seed.y),mix(tint,vec3f(1.0,0.653,0.552),arch)*intensity);
+  let intensity = (0.61+1.04*spray)*survival*shine*transmission*visibility
+                * taper*(0.17+ray.x*ray.x)*breakup*1.46;
+  let tint = mix(vec3f(1.0,0.21,0.043),vec3f(1.0,0.53,0.29),excitation*ray.z);
+  return Strand(clip,vec4f(edge,u,age,ray.x+seed.y),mix(tint,vec3f(1.0,0.49,0.32),arch*0.78)*intensity);
 }
 
 @fragment fn fs(s:Strand) -> @location(0) vec4f {
@@ -197,18 +222,23 @@ fn project(dir:vec3f) -> vec3f {
   let phase = s.params.w;
   let age = s.params.z;
   let w = s.params.x;
-  let uv = vec3f(phase+0.674*t-0.20*age,0.076*w,phase+0.11*age);
+  let uv = vec3f(phase+1.12*t-0.49*age,0.12*w,phase+0.098*age+0.16*t);
   // Match the turbulence bandwidth to the projected width. Preserve
   // subpixel energy without letting the narrow cores break into dots.
-  let lod = log2(max(1.0,max(0.042*width,0.58*gradient)*f32(textureDimensions(vapor).x)));
+  let lod = log2(max(1.0,max(0.092*width,0.8848*gradient)*f32(textureDimensions(vapor).x)));
   let flow = textureSampleLevel(vapor,linearRepeat,uv,lod)-vec4f(0.5);
   let sub = textureSampleLevel(vapor,linearRepeat,4.3*uv+0.094*flow.yzx,lod+0.55)-vec4f(0.5);
-  let edge = w+1.46*flow.y+0.26*sub.z;
+  let edge = w+1.18*flow.y+0.21*sub.z;
+  let filament = flow.x+0.59*sub.w+0.63*edge;
+  let current = exp2(-61.2*filament*filament);
   let d = edge*edge;
-  let heat = (11.9*flow.x+6.9*sub.y+3.8*sub.w)*1.11;
-  let strength = 1.13*exp2(clamp(heat-1.2,-9.0,5.0))*(1.0-smoothstep(0.57,1.0,abs(w)));
+  let heat = (10.2*flow.x+7.4*sub.y+5.2*sub.w+4.4*flow.w)*1.12+3.54*(current-0.41);
+  let strength = 0.98*exp2(clamp(heat-1.39,-10.0,5.3))*(1.0-smoothstep(0.57,1.0,abs(w)));
   let aa = inverseSqrt(1.0+65.0*width*width);
-  let falloff = 0.45*aa*exp2(-109.0*aa*aa*d)+0.16*exp2(-7.4*d);
+  let falloff = 0.46*aa*exp2(-77.0*aa*aa*d)+0.4*exp2(-6.4*d);
+  let diffuse = 0.122*exp2(-6.2*w*w+6.6*flow.z);
   let knots = smoothstep(0.12,0.51,sub.w+0.41*flow.w);
-  return vec4f(light*falloff*strength*(1.0+3.2*knots),0.0);
+  let hot = smoothstep(0.042,0.7,strength*falloff*light.r);
+  let core = mix(vec3f(1.0),vec3f(1.0,1.44,1.88),hot);
+  return vec4f(light*(diffuse+falloff*strength*(1.0+2.7*knots)*core),0.0);
 }

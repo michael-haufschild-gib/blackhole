@@ -1,7 +1,8 @@
 // Advect folded magnetic reversals with the gas. Adjacent current
 // sheets compress opposite sides. Destructive interference weakens
 // the field as radial shear breaks up a patch and another emerges.
-fn eruption(uv:vec2f,r:f32,h:f32,base:vec4f,air:vec4f,level:f32,weight:f32,step:vec3f) -> vec4f {
+fn eruption(uv:vec2f,r:f32,h:f32,base:vec4f,air:vec4f,level:f32,
+            weight:f32,step:vec3f,aligned:f32,steep:f32) -> vec4f {
   let z = abs(h);
   let t = f.flight.w;
   let lift = sign(h)*air.z;
@@ -32,7 +33,10 @@ fn eruption(uv:vec2f,r:f32,h:f32,base:vec4f,air:vec4f,level:f32,weight:f32,step:
   let turn = 1.5*mix(s.phase.y,s.phase.x,s.mixWeight)-1.175/1.89;
   let tilt = 1.72-18.86*z+2.48*field.z;
   let span = 26.0*dot(step,vec3f(1.0,drift*turn-0.46/1.89,-tilt));
-  let focus = inverseSqrt(1.0+5.1*span*span);
+  // Broaden a crossing by its travel through the exposure. The same
+  // factor in optical depth conserves the integrated mass of a front.
+  let exposure = aligned*shutterTravel(r);
+  let focus = inverseSqrt(1.0+5.1*span*span+0.73*exposure);
   let fade = life*weight*coherence*(1.0-smoothstep(0.33,0.67,abs(delta)*focus));
   if (fade<0.001) {return vec4f(0.0);}
 
@@ -42,15 +46,15 @@ fn eruption(uv:vec2f,r:f32,h:f32,base:vec4f,air:vec4f,level:f32,weight:f32,step:
   // A second, co-rotating mode breaks up the long projected ribs.
   // Both phases advance at the gas velocity, including the overlap.
   let wave = sin(53.0*spin+4.72*s.seed+6.91*uv.y+3.6*field.x+3.17*field.w);
-  let roll = mix(wave.y,wave.x,s.mixWeight)*s.gain;
+  let roll = mix(wave.y,wave.x,s.mixWeight)*s.gain*(1.0-0.8*exposure);
   let p = vec3f(0.064*delta*focus+0.37*field.x+0.29*field.z+0.69*z,
                  6.99*uv.y-0.82*z,rise)
          +vec3f(0.091,0.021,-0.051)*roll+0.11*field.xzw+0.024*air.xwy;
   let folds = textureSampleLevel(vapor,linearRepeat,p,vaporLevel(level+0.22))-vec4f(0.5);
   let q = vec3f(7.4,6.8,4.4)*p+vec3f(0.068,-0.171,0.09)*roll+0.163*folds.zxy;
-  let sub = textureSampleLevel(vapor,linearRepeat,q,vaporLevel(level+0.88))-vec4f(0.5);
+  let sub = textureSampleLevel(vapor,linearRepeat,q,vaporLevel(level+0.88+0.88*exposure))-vec4f(0.5);
   let strands = vec3f(29.0,31.0,19.0)*p+vec3f(0.4,0.7,-0.3)*roll+0.51*folds.xyz+0.126*sub.xyz;
-  let detail = textureSampleLevel(vapor,linearRepeat,strands,vaporLevel(level+1.49))-vec4f(0.5);
+  let detail = textureSampleLevel(vapor,linearRepeat,strands,vaporLevel(level+1.49+1.08*exposure))-vec4f(0.5);
   let eddy = folds+0.83*sub+0.46*detail;
   let depth = delta+0.42*folds.z+0.232*folds.x+0.145*sub.z;
   let inlet = depth+0.24;
@@ -63,7 +67,10 @@ fn eruption(uv:vec2f,r:f32,h:f32,base:vec4f,air:vec4f,level:f32,weight:f32,step:
   let sheet = 0.23*roll+0.19*folds.x;
   let path = vec2f(1.19*rise+0.27*field.z+0.033*delta*focus+0.033*roll+0.082*sheet,
                    0.022*delta*focus+1.19*uv.y+0.083*field.y-0.88*z-0.008*roll);
-  let lane = fibers(path+vec2f(0.091,0.019)*folds.xy+0.006*sub.zw,level+2.38);
+  let ribbon = fibers(path+vec2f(0.091,0.019)*folds.xy+0.006*sub.zw,level+2.38+0.76*exposure);
+  // A ribbon viewed along its normal projects to a long, flat band.
+  // Follow the volume's small eddies as we look through its thickness.
+  let lane = mix(ribbon,0.14*detail.x,steep);
   let flux = 4.4*eddy.y+3.76*eddy.w+2.03*pressure+4.86*shock-4.28*shadow+trace+10.13*lane-4.64+1.41*sheet;
   let color = mix(thermal(flux-0.81),vec3f(0.63,0.81,1.0),0.025+0.14*launch*shock);
   let source = exp2(clamp(flux,-8.0,4.84))*color;

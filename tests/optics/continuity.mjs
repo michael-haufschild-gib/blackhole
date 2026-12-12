@@ -3,10 +3,10 @@ import { Flight } from '../../src/flight.ts'
 // Translate the principal point one display pixel. Apart from lens falloff,
 // grain and the reconstruction filter, the same ray must return the same
 // gas. Undersampling shows up as a dotted grid that crawls during a drag.
-export function pan(frame, dy) {
+export function pan(frame, dy, amount = 1) {
   const axis = dy ? 8 : 4
   const out = frame.slice()
-  const step = (2 * frame[11]) / frame[15]
+  const step = (2 * amount * frame[11]) / frame[15]
   for (let i = 0; i < 3; i++) out[12 + i] += step * frame[axis + i] * (dy ? -1 : 1)
   return out
 }
