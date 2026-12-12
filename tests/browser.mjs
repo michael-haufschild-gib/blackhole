@@ -34,6 +34,10 @@ try {
     await page.waitForFunction((max) => Number(document.querySelector('#radius').textContent) <= max, max)
   }
   await open('/', 'WebGPU')
+  assert.equal(await page.locator('#camera').getAttribute('aria-label'), 'Grand tour')
+  await shot('launch')
+  await open('/?view=orbit', 'WebGPU')
+  assert.equal(await page.locator('#camera').getAttribute('aria-label'), 'Chase cam')
   await shot('orbit')
   const fps = await page.evaluate(async () => {
     const start = performance.now()
@@ -132,6 +136,7 @@ try {
   await page.keyboard.press('Escape')
   await page.setViewportSize({ width: 1024, height: 768 })
   await open('/?gl', 'WebGL 2')
+  assert.equal(await page.locator('#camera').getAttribute('aria-label'), 'Grand tour')
   await shot('fallback')
 
   // Isolate material motion by pinning every other uniform, including

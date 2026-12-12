@@ -73,7 +73,9 @@ export async function testHandheld(browser, baseURL) {
     await page.locator('html[data-renderer]').waitFor()
     await page.locator('#boot').waitFor({ state: 'detached' })
     await page.evaluate(() => document.fonts.ready)
+    assert.equal(await page.locator('#camera').getAttribute('aria-label'), 'Grand tour')
     await exerciseTouch(page, await page.context().newCDPSession(page))
+    assert.equal(await page.locator('#camera').getAttribute('aria-label'), 'Chase cam')
     for (const [width, height, inset] of [
       [320, 568], [360, 640], [390, 844], [568, 320, 44], [667, 375], [844, 390, 59],
     ]) await checkInsets(page, width, height, inset)

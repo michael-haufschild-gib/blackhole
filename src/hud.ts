@@ -252,7 +252,7 @@ export class Hud {
   togglePause() {
     this.paused = !this.paused
     if (this.paused) this.onInterrupt?.()
-    byId('flight-pad').hidden = this.paused
+    byId('flight-pad').hidden = this.paused || this.flight.touring
     iconButton('pause', this.paused ? Play : Pause, this.paused ? 'Resume' : 'Pause', 'Space')
     this.onPause(this.paused)
   }
@@ -313,6 +313,7 @@ export class Hud {
   private syncFlight() {
     const { mode, camera, touring } = this.flight
     document.body.dataset.mode = mode
+    byId('flight-pad').hidden = this.paused || touring
     this.modes.forEach((button) => button.setAttribute('aria-pressed', String(button.dataset.mode === mode)))
     this.views.forEach((button) =>
       button.setAttribute('aria-pressed', String(!touring && button.dataset.camera === camera)),

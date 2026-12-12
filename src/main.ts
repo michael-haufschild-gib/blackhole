@@ -65,8 +65,8 @@ async function renderer() {
 
 function run(engine: Renderer) {
   document.documentElement.dataset.renderer = engine.name
-  const view = params.get('view')
-  if (view) flight.preset(view, canvas.clientWidth / Math.max(1, canvas.clientHeight))
+  const view = params.get('view') || 'tour'
+  flight.preset(view, canvas.clientWidth / Math.max(1, canvas.clientHeight))
   if (params.get('hud') === '0') hud.setHidden(true)
   if (lowMotion && !hud.hidden) hud.togglePause()
   let previous = 0,
