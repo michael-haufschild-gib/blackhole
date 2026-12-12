@@ -11,7 +11,7 @@ async function passage(compact) {
   canvas.width = compact ? 256 : 400
   canvas.height = compact ? 400 : 256
   const gpu = await createGPU(canvas, await loadAssets(compact), () => { throw Error('WebGPU device lost') })
-  const { device, near, disk } = captureVolumes(gpu, canvas)
+  const { device, near, disk, scene } = captureVolumes(gpu, canvas)
   const targets = [near, disk]
   const { width: w, height: h } = disk
   const bytesPerRow = Math.ceil(w * 8 / 256) * 256
@@ -88,7 +88,13 @@ async function passage(compact) {
     buffer.unmap()
   }
   buffer.destroy()
-  return results
+  const { hullCover } = await import('/tests/optics/occlusion.mjs')
+  const cover = await hullCover(gpu, canvas, flight, near, device, sampleHull)
+  const { strandCover } = await import('/tests/optics/strands.mjs')
+  const layers = await strandCover(gpu, scene, device, flight)
+  const { continuity } = await import('/tests/optics/continuity.mjs')
+  const { curtains } = await import('/tests/optics/curtain.mjs')
+  return { rows: results, cover, layers, shifted: continuity(gpu, canvas), sheets: curtains(gpu, canvas) }
 }
 
 function analyze(rows) {
@@ -126,6 +132,20 @@ function analyze(rows) {
   assert.ok(table.some(row => row.right - row.left > 0.15), 'Missing gas passing on the left')
 }
 
+function checkCover(cover) {
+  console.table(cover)
+  for (let i = 0; i < cover.length; i += 2) {
+    const free = cover[i], surf = cover[i + 1]
+    assert.ok(Math.abs(free.T - surf.T) < 0.01, 'Flight mode changed local gas density at h/r=' + free.height)
+  }
+  const clear = cover[0], dark = cover.find(row => row.surf === 0 && row.height === 0)
+  assert.ok(clear.T > 0.95 && dark.T < 0.25, 'Missing near-side absorption in Free flight')
+  for (const source of ['hull', 'engines']) {
+    assert.ok(clear[source] > 0, 'Missing reference ' + source)
+    assert.ok(dark[source] < clear[source] * 0.6, source + ' shines through optically thick gas')
+  }
+}
+
 const server = await createServer({ server: { host: '127.0.0.1', port: 5222 }, logLevel: 'error' })
 let browser
 try {
@@ -141,9 +161,28 @@ try {
     contentType: 'text/html', body: '<!doctype html><link rel="icon" href="data:,">',
   }))
   await page.goto('/passage-test')
-  const rows = await page.evaluate(passage, process.argv.includes('--phone'))
+  const { rows, cover, layers, shifted, sheets } = await page.evaluate(passage, process.argv.includes('--phone'))
   assert.deepEqual(errors, [])
+  checkCover(cover)
   analyze(rows)
+  console.table(layers)
+  assert.ok(layers.some(row => row.clear > 1), 'Missing coronal strand emission')
+  assert.ok(layers.every(row => row.blocked === 0), 'Foreground gas failed to hide distant coronal strands')
+  // Overlapping triangle strips add in half precision. Different tile
+  // execution orders can round a few pixels differently between draws.
+  assert.ok(layers.every(row => Math.abs(row.free - row.clear) <= 0.00005 * row.clear),
+    'Mode switch changed emission in a fixed gas column')
+  console.table(sheets)
+  const average = sheets.reduce((s, row) => s + row.alignment, 0) / sheets.length
+  assert.ok(average < 0.18, 'Vertical sheets visible along the orbital flow at 7.6 Rs, correlation=' + average)
+  assert.ok(sheets.every(row => row.contrast > 16), 'Missing small-scale contrast in the outer disk')
+  assert.ok(sheets.every(row => row.error < 0.25), 'Plasma shimmers during pan along the disk at 7.6 Rs')
+  console.table(shifted)
+  for (const row of shifted) {
+    const at = ' in ' + (row.surf ? 'Surf' : 'Free at 2.72 Rs') + ', t=' + row.time + ' seconds'
+    assert.ok(row.error < 0.25, 'Plasma shimmers during one-pixel pan' + at + ', error=' + row.error)
+    assert.ok(row.detail > 6 && row.across > 9, 'Filtered away local plasma texture' + at)
+  }
 } finally {
   await browser?.close()
   await server.close()

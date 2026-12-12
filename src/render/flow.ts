@@ -11,18 +11,21 @@ export function volumeSize(w: number, h: number, quality?: string, compact = fal
     quality === 'Ultra' ? 0.84 : quality === 'High' ? 0.66 : quality === 'Performance' ? 0.38 : 0.61
   const limit = quality === 'Ultra' ? 3.3e6 : quality === 'High' ? 1.95e6 : 1e6
   const scale = Math.min(fraction * (compact ? 0.72 : 1), Math.sqrt(limit / (w * h)))
-  return [Math.max(1, Math.floor(w * scale)), Math.max(1, Math.floor(h * scale))]
+  // Orbital shear stretches filaments along the disk. Spend more rays
+  // across its thickness while keeping the same total pixel budget.
+  const stretch = Math.min(1.25, 1 / scale)
+  return [Math.max(1, Math.floor(w * scale / stretch)), Math.max(1, Math.floor(h * scale * stretch))]
 }
 
-// Each local eruption covers 32 segments. Skip the pass entirely when
+// Keep in sync with SEGMENTS and KNOTS in prominence.wgsl. Skip when
 // distance or height has faded it to zero in prominence.wgsl.
-export const strandVertices = 2 * (32 + 1)
-export const knotsPerStrand = 5
+export const strandVertices = 2 * (48 + 1)
+export const knotsPerStrand = 4
 export function strandCount(frame: Float32Array, compact: boolean) {
   const radius = Math.hypot(frame[0], frame[1], frame[2])
   const height = Math.abs(frame[1]) / radius
   if (radius >= 16 || height < 0.001 || height >= 0.132) return 0
-  return 18 * 16 * (compact ? 6 : 12)
+  return 18 * 16 * (compact ? 4 : 8)
 }
 
 // Shared by both renderers. Each substep gets a separate aligned vec4,

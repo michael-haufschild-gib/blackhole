@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { AutoScale, dimensions } from '../src/render/resolution.ts'
-import { strandCount } from '../src/render/flow.ts'
+import { strandCount, volumeSize } from '../src/render/flow.ts'
 
 test('local plasma detail follows both disk faces and skips distant or hidden draws', () => {
   const frame = new Float32Array([0, 0.236, 8.8])
@@ -13,6 +13,18 @@ test('local plasma detail follows both disk faces and skips distant or hidden dr
   for (const [height, radius] of [[0, 8.8], [1.7, 8.8], [0.5, 19.65]]) {
     frame.set([0, height, radius])
     assert.equal(strandCount(frame, false), 0, `unexpected local draw at y=${height}, z=${radius}`)
+  }
+})
+
+test('resolve disk thickness without enlarging the integral', () => {
+  for (const [w, h] of [[1440, 900], [585, 1266], [3440, 1440], [8192, 4320]]) {
+    for (const compact of [false, true]) {
+      for (const [quality, limit] of [['Performance', 1e6], ['Auto', 1e6], ['High', 1.95e6], ['Ultra', 3.3e6]] as const) {
+        const [x, y] = volumeSize(w, h, quality, compact)
+        assert.ok(x * y <= limit && x <= w && y <= h)
+        assert.ok(y / h > x / w && y / h <= 1.6 * x / w, 'Unexpected gas sampling ratio')
+      }
+    }
   }
 })
 

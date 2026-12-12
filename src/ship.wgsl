@@ -90,9 +90,9 @@ fn plasmaLight(uv:vec2f, reflection:vec3f) -> vec3f {
   // in silhouette. Avoid attenuating the self-luminous engine nozzles.
   color *= (1.0-0.94*ship.eye.w)*(1.0-0.84*surf);
   color += s.emission * lightPower;
-  if (surf>0.001) {
-    let uv = (s.clip.xy+ship.viewport.xy)*ship.viewport.zw;
-    let front = textureSampleLevel(nearGas,bilinear,uv,0.0);
+  let uv = (s.clip.xy+ship.viewport.xy)*ship.viewport.zw;
+  let front = textureSampleLevel(nearGas,bilinear,uv,0.0);
+  if (front.a<1.0 || surf>0.001) {
     let light = plasmaLight(uv,r);
     color += light*occlusion*(0.44*s.paint + (0.23+1.76*edge)*metal);
     // Composite before multisample resolve and lens glare. The gas

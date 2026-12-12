@@ -251,11 +251,6 @@ export async function createGPU(
       bind(integrate, { buffer: frame }, null, null, null, repeat, plasma.createView(), noise, source, null, air),
     ),
   )
-  const flareGroups = fields.map((source) =>
-    corona.views.map((air) =>
-      bind(flares, { buffer: frame }, null, null, null, repeat, null, noise, source, null, air),
-    ),
-  )
   const sceneInputs = [
     { buffer: frame },
     atlas.createView(),
@@ -346,6 +341,7 @@ export async function createGPU(
     return { x, y }
   }
   let nearGas: GPUTextureView
+  let flareGroups: GPUBindGroup[][]
   function attachment(view: GPUTextureView): GPURenderPassColorAttachment {
     return { view, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }
   }
@@ -414,11 +410,16 @@ export async function createGPU(
         targets.push(texture)
         return texture.createView()
       }
-      full = target(w, h)
+      full = target(w, h, 'Scene radiance')
       const size = volumeSize(w, h, quality, compact)
       nearGas = target(...size, 'Gas to hull')
       volume = target(...size, 'Disk integral')
       shipGroup = bind(model, { buffer: motion }, null, null, nearGas, sampler)
+      flareGroups = fields.map((source) =>
+        corona.views.map((air) =>
+          bind(flares, { buffer: frame }, null, null, nearGas, repeat, null, noise, source, null, air),
+        ),
+      )
       sceneGroups = fields.map((source) =>
         corona.views.map((air) => bind(scene, ...sceneInputs, source, volume, air)),
       )

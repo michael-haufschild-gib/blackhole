@@ -13,11 +13,15 @@ struct Camera {
   optics: vec4f,
 }
 @group(0) @binding(0) var<uniform> f: Camera;
+@group(0) @binding(3) var nearGas: texture_2d<f32>;
 @group(0) @binding(4) var linearRepeat: sampler;
 @group(0) @binding(6) var vapor: texture_3d<f32>;
 @group(0) @binding(7) var fluid: texture_2d<f32>;
 fn transport(uv:vec3f) -> vec4f { return vec4f(0.0); }
 const TAU = 6.28318530718;
+// Strip and instance layout shared with render/flow.ts.
+const SEGMENTS = 48u;
+const KNOTS = 4u;
 
 struct Strand {
   @builtin(position) clip: vec4f,
@@ -41,12 +45,11 @@ fn project(dir:vec3f) -> vec3f {
   let rEye = length(f.eye.xyz);
   let azimuth = atan2(f.eye.x,f.eye.z);
   let group = instance%288u;
-  let strand = instance/288u;
+  let indexInGroup = instance/288u;
   // One strip per strand. The next draw starts at the following
   // vertex and uses four corners for each entrained knot of plasma.
-  let knot = vertex>=66u;
-  let surf = f.flight.y;
-  if (knot && surf>=0.98) {return kill;}
+  let knot = vertex>=2u*(SEGMENTS+1u);
+  let strand = select(indexInGroup,indexInGroup/KNOTS,knot);
   let band = f32(group/18u);
   // Follow 18 of 64 sectors spanning the observer. The -9/+9 handoff
   // is outside the visible radius. Hash wrapped indices, never eye space.
@@ -60,9 +63,9 @@ fn project(dir:vec3f) -> vec3f {
   let phase = time/lifetime+seed.z;
   let age = fract(phase);
   let parcel = random(key+vec3f(0.0,0.0,floor(phase)));
-  let ray = random(vec3f(sector+19.0,band+4.0,f32(strand)+0.71));
   let r = r0*(1.0+0.043*(parcel.y-0.5));
-  let driftRate = 2.81/(r*sqrt(r))-2.81/(r0*sqrt(r0));
+  let omega = 2.81/(r*sqrt(r));
+  let driftRate = omega-2.81/(r0*sqrt(r0));
   let angle = spin+TAU*(index+parcel.x)/64.0+age*lifetime*driftRate;
   let radial = vec2f(sin(angle),cos(angle));
   let tangent = vec2f(radial.y,-radial.x);
@@ -75,7 +78,7 @@ fn project(dir:vec3f) -> vec3f {
   let state = textureSampleLevel(fluid,linearRepeat,uv,0.0)*2.0-vec4f(1.0);
   let air = transport(vec3f(uv,0.5+0.065*side));
   let energy = state.w+0.41*state.z+0.68*air.y+abs(air.w)+2.3*side*air.z;
-  let excitation = smoothstep(0.01,0.46,energy+0.38*parcel.z);
+  let excitation = smoothstep(-0.04,0.53,energy+0.38*parcel.z);
   let envelope = smoothstep(0.02,0.30,age)*(1.0-smoothstep(0.44,0.97,age));
   let fade = smoothstep(0.046,0.135,range)*(1.0-smoothstep(0.42,0.65,range))
            * (1.0-smoothstep(0.062,0.132,abs(f.eye.y)/rEye));
@@ -83,37 +86,40 @@ fn project(dir:vec3f) -> vec3f {
             * (1.0-smoothstep(13.2,16.0,rEye));
   if (power<0.003) {return kill;}
 
-  let spark = random(ray*vec3f(659.0,433.0,391.0));
-  let cycle = fract(ray.x+age*(1.6+spark.y));
-  let u = select(f32(vertex/2u)/32.0,cycle,knot);
+  let ray = random(vec3f(sector+19.0,band+4.0,f32(strand)+0.71));
+  let fleck = vec3f(0.37,0.88,0.77)*f32(indexInGroup%KNOTS);
+  let spark = random(ray*vec3f(659.0,433.0,391.0)+fleck);
+  let cycle = fract(spark.x+age*(1.28+0.87*spark.y));
+  let u = select(f32(vertex/2u)/f32(SEGMENTS),cycle,knot);
   let x = 2.0*u-1.0;
   let top = 1.0-x*x;
   let spread = ray-vec3f(0.5);
-  // High arches resolve into a bundle of filaments. Keep the lower
-  // ejections, including knots, mapped to the footpoints instead.
-  let arch = select(0.0, surf*smoothstep(0.22,0.50,seed.x), !knot && strand%3u!=2u);
+  // Keep some lower currents at the foot of each arch. The knots
+  // travel along their parent strand, independent of camera mode.
+  let raised = smoothstep(0.17,0.55,seed.x);
+  let arch = raised*select(0.33,1.0,strand%3u!=2u);
   let size = 0.56+0.44*parcel.z;
   let span = mix((0.037+0.035*parcel.x)*size*(1.0+0.52*spread.x),
-                 (0.034+0.041*seed.z)*(1.0+0.11*spread.x),arch);
+                 (0.037+0.066*seed.z)*(1.0+0.11*spread.x),arch);
   let lift = mix((0.010+0.041*age)*size*(1.0+0.83*spread.z),
-                 (0.035+0.052*parcel.z+0.022*age)*(1.0+0.12*spread.z),arch);
-  let lean = (0.032+0.068*arch)*(parcel.y-0.5);
+                 (0.017+0.047*parcel.z+0.054*age)*(1.0+0.12*spread.z),arch);
+  let lean = (0.043+0.086*arch)*(parcel.y-0.5);
   let drift = mix((0.032+0.042*ray.z)*age+0.019*spread.y,
-                  (0.019+0.055*age+0.024*seed.y)+0.011*spread.y,arch);
-  let torque = 0.014*spread.x+arch*0.066*(seed.z-0.5);
+                  (0.009+0.092*age+0.041*seed.y)+0.011*spread.y,arch);
+  let torque = 0.018*spread.x+arch*0.066*(seed.z-0.5);
   let turn = 3.6+1.13*arch;
-  let amplitude = 0.0024+0.0059*arch;
+  let amplitude = 0.0022+0.0072*arch;
   let twist = turn*x+TAU*(seed.x-0.78*age)+(0.87+0.43*arch)*spread.z;
-  let freq = 8.45+1.5*seed.y;
+  let freq = 6.1+1.37*seed.y;
   let ripples = freq*x - 8.4*age + 5.65*seed.z + 0.83*spread.x;
-  let ripple = arch*0.0028*sin(ripples);
+  let ripple = arch*0.0036*sin(ripples);
   let curl = ripple+amplitude*sin(twist);
   let radialOffset = lean*x+0.011*spread.z+top*(torque+curl);
-  let shear = -1.5*2.81*age*lifetime/(r*sqrt(r));
+  let shear = -1.5*omega*age*lifetime;
   let fold = arch*0.074*(seed.y+0.08);
   let along = x*span+shear*radialOffset+top*(drift+fold*x);
   let altitude = 0.013+top*(lift+curl);
-  let plume = select(vec3f(0.0),vec3f(0.044,0.025,0.089)*(spark-vec3f(0.5,0.44,0.5)),knot);
+  let plume = select(vec3f(0.0),vec3f(0.007,0.004,0.013)*(spark-vec3f(0.5,0.44,0.5)),knot);
 
   let horizontal = center+r*((along+plume.z)*tangent+radial*(radialOffset+plume.x));
   let point = vec3f(horizontal.x,side*(altitude+plume.y)*r,horizontal.y);
@@ -125,7 +131,7 @@ fn project(dir:vec3f) -> vec3f {
   let q = project(normal+transverse*sqrt(1.0-1.0/rEye)+bend*axis);
   // Differentiate the whole bend to preserve ribbon width even
   // on foreshortened loops and at the crest of the wave.
-  let rippleSlope = arch*0.0028*freq*cos(ripples);
+  let rippleSlope = arch*0.0036*freq*cos(ripples);
   let dh = -2.0*x*curl+top*(rippleSlope+amplitude*turn*cos(twist));
   let dr = lean-2.0*x*torque+dh;
   let slope = tangent*(span-2.0*x*drift+shear*dr+fold*(1.0-3.0*x*x))+radial*dr;
@@ -134,65 +140,75 @@ fn project(dir:vec3f) -> vec3f {
   let d = direction.xy*q.z-q.xy*direction.z;
   let across = vec2f(-d.y,d.x)*inverseSqrt(max(1e-12,dot(d,d)));
   let edge = f32(vertex&1u)*2.0-1.0;
-  let widthScale = mix(0.0018+0.006*ray.y*ray.y,0.0033+0.0044*ray.y,arch);
+  let widthScale = mix(0.0018+0.0045*ray.y*ray.y,0.00248+0.0063*ray.y,arch);
   let width = max(widthScale*size*r,9.0*f.up.w*q.z/f.front.w);
   var xy = screen+edge*across*width/f.up.w;
   let coords = vec2f(edge,2.0*f32((vertex&3u)/2u)-1.0);
   if (knot) {
-    let orbit = project(vec3f(tangent.x,0.081*spread.z,tangent.y));
-    let dir = orbit.xy*q.z-q.xy*orbit.z;
+    let orbit = project(vec3f(tangent.x,0.061*spread.z,tangent.y));
+    // Combine travel along the tube with its orbital motion.
+    let motion = orbit*omega + direction*((2.56+1.74*spark.y)/lifetime);
+    let dir = motion.xy*q.z-q.xy*motion.z;
     let vx = dir*inverseSqrt(max(1e-12,dot(dir,dir)));
     let vy = vec2f(-vx.y,vx.x);
     let pixel = 2.0*q.z/f.front.w;
-    let radius = max(pixel*1.65,0.000165*r/f.up.w);
-    let lengthwise = radius*(2.1+3.6*ray.x);
+    let radius = max(pixel*1.38,0.000082*(1.0+0.37*spark.x)*r/f.up.w);
+    let sweep = 0.0035*r*length(dir)/(max(q.z,0.001)*f.up.w);
+    let lengthwise = radius+clamp(sweep,radius,8.4*radius);
     xy = screen+vx*coords.x*lengthwise+vy*coords.y*radius;
   }
   let clip = vec4f(xy.x/f.right.w,xy.y,q.z*0.5,q.z);
   let facing = smoothstep(0.007,0.025,length(d)/max(0.001,q.z));
   let visibility = facing*smoothstep(0.013,0.029,altitude)*smoothstep(0.099,0.19,q.z/r);
   let taper = exp2(-mix(82.0,9.0,arch)*max(altitude-0.023,0.0));
-  // Estimate the depth to this strand only. The resolved gas buffer
-  // also includes opaque material behind it, which must not occlude it.
+  // Estimate the remaining path beyond the near integral. Avoid
+  // absorbing light in the gas behind the strand.
   let mid = point+f.eye.xyz;
   let h = abs(mid.y)/max(length(mid.xz),0.1);
-  let depth = max(0.0,length(delta)-0.3)*exp2(-1.32*h*h/(0.018*0.018));
+  let depth = max(0.0,length(delta)-0.068*rEye)*exp2(-1.32*h*h/(0.018*0.018));
   let transmission = power*exp2(-2.8*depth)*f.look.z;
-  let wave = 0.53+0.42*sin(10.8*x+6.1*ray.z-11.2*age+1.41*cos(twist));
-  let shine = mix(1.0,0.35*wave*smoothstep(0.18,0.31,q.z/r),arch);
-  let intensity = shine*transmission*visibility*taper*(0.19+ray.x*ray.x);
+  let wave = 0.53+0.459*sin(14.8*x+6.1*ray.z-15.2*age+1.41*cos(twist));
+  let shine = mix(1.0,1.45*wave*smoothstep(0.18,0.31,q.z/r),arch);
+  let intensity = shine*transmission*visibility*taper*(0.24+ray.x*ray.x);
   if (knot) {
     let glow = smoothstep(0.010,0.025,altitude+plume.y)*top*smoothstep(0.064,0.112,q.z/r);
-    let value = (1.0-smoothstep(0.0,0.98,surf))*transmission*glow*(0.085+3.6*ray.y*ray.y*ray.y);
-    return Strand(clip,vec4f(coords,-1.0,0.0),vec3f(1.0,0.66,0.34)*value);
+    let hot = spark.z*spark.z*spark.z;
+    let value = transmission*glow*(0.07+20.2*hot)*(0.21+0.88*wave);
+    return Strand(clip,vec4f(coords,-1.0,0.0),mix(vec3f(1.0,0.323,0.15),vec3f(0.99,0.89,0.86),spark.z)*value);
   }
   let tint = mix(vec3f(1.0,0.23,0.055),vec3f(1.0,0.78,0.43),excitation*ray.z);
-  return Strand(clip,vec4f(edge,u,age,ray.x+seed.y),mix(tint,vec3f(1.0,0.607,0.351),arch)*intensity);
+  return Strand(clip,vec4f(edge,u,age,ray.x+seed.y),mix(tint,vec3f(1.0,0.653,0.552),arch)*intensity);
 }
 
 @fragment fn fs(s:Strand) -> @location(0) vec4f {
+  // The nearest bright arc is beyond the hull. Its light must pass
+  // through the same gas, even when no spacecraft is in view.
+  let pixel = s.clip.xy/vec2f(f.right.w*f.front.w,f.front.w);
+  let edgeUV = 0.5/vec2f(textureDimensions(nearGas));
+  let coord = clamp(pixel,edgeUV,vec2f(1.0)-edgeUV);
+  let light = s.light*textureSampleLevel(nearGas,linearRepeat,coord,0.0).a;
   let width = min(1.0,fwidth(s.params.x));
+  let gradient = fwidth(s.params.y);
   if (s.params.z<0.0) {
-    let intensity = exp2(-10.0*dot(s.params.xy,s.params.xy));
-    return vec4f(s.light*intensity,0.0);
+    let intensity = exp2(-7.4*s.params.x*s.params.x-15.1*s.params.y*s.params.y);
+    return vec4f(light*intensity,0.0);
   }
-  let surf = f.flight.y;
   let t = s.params.y;
   let phase = s.params.w;
-  let speed = s.params.z;
+  let age = s.params.z;
   let w = s.params.x;
-  let uv = vec3f(phase+(0.27+0.47*surf)*t-0.19*speed,0.076*w,phase+0.11*speed);
+  let uv = vec3f(phase+0.674*t-0.20*age,0.076*w,phase+0.11*age);
   // Match the turbulence bandwidth to the projected width. Preserve
   // subpixel energy without letting the narrow cores break into dots.
-  let lod = log2(max(1.0,(0.062-0.042*surf)*width*f32(textureDimensions(vapor).x)));
+  let lod = log2(max(1.0,max(0.042*width,0.58*gradient)*f32(textureDimensions(vapor).x)));
   let flow = textureSampleLevel(vapor,linearRepeat,uv,lod)-vec4f(0.5);
   let sub = textureSampleLevel(vapor,linearRepeat,4.3*uv+0.094*flow.yzx,lod+0.55)-vec4f(0.5);
-  let edge = w+(0.82+0.64*surf)*flow.y+0.26*sub.z;
+  let edge = w+1.46*flow.y+0.26*sub.z;
   let d = edge*edge;
-  let heat = (11.9*flow.x+6.9*sub.y+3.8*sub.w)*(1.0+0.11*surf);
+  let heat = (11.9*flow.x+6.9*sub.y+3.8*sub.w)*1.11;
   let strength = 1.13*exp2(clamp(heat-1.2,-9.0,5.0))*(1.0-smoothstep(0.57,1.0,abs(w)));
-  let aa = inverseSqrt(1.0+31.0*width*width);
-  let falloff = (0.62-0.25*surf)*aa*exp2(-134.0*aa*aa*d)+0.17*exp2(-8.0*d);
+  let aa = inverseSqrt(1.0+65.0*width*width);
+  let falloff = 0.45*aa*exp2(-109.0*aa*aa*d)+0.16*exp2(-7.4*d);
   let knots = smoothstep(0.12,0.51,sub.w+0.41*flow.w);
-  return vec4f(s.light*falloff*strength*(1.0+3.2*knots),0.0);
+  return vec4f(light*falloff*strength*(1.0+3.2*knots),0.0);
 }

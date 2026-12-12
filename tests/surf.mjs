@@ -1,11 +1,11 @@
-// Observe only the two gas integrals. Their sizes and allocation order
-// can change independently of the readback fixture.
+// Observe the two gas integrals and the fully composited scene before
+// bloom. Their sizes and allocation order can change independently.
 export function captureVolumes(renderer, image) {
   const { device } = image.getContext('webgpu').getConfiguration()
   const allocate = device.createTexture.bind(device)
   const targets = new Map()
   device.createTexture = (desc) => {
-    if (desc.label !== 'Disk integral' && desc.label !== 'Gas to hull') return allocate(desc)
+    if (!['Disk integral', 'Gas to hull', 'Scene radiance'].includes(desc.label)) return allocate(desc)
     const texture = allocate({ ...desc, usage: desc.usage | GPUTextureUsage.COPY_SRC })
     targets.set(desc.label, texture)
     return texture
@@ -20,7 +20,7 @@ export function captureVolumes(renderer, image) {
   if (!disk || !near || disk.width !== near.width || disk.height !== near.height) {
     throw Error('Expected matching foreground and full disk textures for Disk Surf')
   }
-  return { device, disk, near }
+  return { device, disk, near, scene: targets.get('Scene radiance') }
 }
 
 export function resizeWithVolume(renderer, image) {
