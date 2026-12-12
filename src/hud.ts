@@ -76,7 +76,7 @@ export class Hud {
   private cameras = byId<HTMLDialogElement>('cameras')
   private modes = document.querySelectorAll<HTMLButtonElement>('.modes button')
   private qualities = document.querySelectorAll<HTMLButtonElement>('#quality button')
-  private views = this.cameras.querySelectorAll('button')
+  private views = this.cameras.querySelectorAll<HTMLButtonElement>('button[data-camera]')
 
   constructor(
     private flight: Flight,
@@ -128,6 +128,11 @@ export class Hud {
       camera.setAttribute('aria-expanded', 'true')
     }
     this.cameras.onclose = () => camera.setAttribute('aria-expanded', String(this.cameras.open))
+    byId('tour').append(icon(Check))
+    byId('tour').onclick = () => {
+      this.toggleTour()
+      this.cameras.close()
+    }
     this.views.forEach((button) => {
       button.append(icon(Check))
       button.onclick = () => {
@@ -270,6 +275,13 @@ export class Hud {
     this.syncFlight()
   }
 
+  toggleTour() {
+    this.onInterrupt?.()
+    if (this.flight.touring) this.flight.select(this.flight.mode)
+    else this.flight.tour()
+    this.syncFlight()
+  }
+
   setMode(mode: Mode) {
     this.onInterrupt?.()
     this.flight.select(mode)
@@ -283,15 +295,20 @@ export class Hud {
     )
   }
 
+  private get cameraLabel() {
+    return this.flight.touring ? 'Grand tour' : this.flight.camera + ' cam'
+  }
+
   private syncFlight() {
-    const { mode, camera } = this.flight
+    const { mode, camera, touring } = this.flight
     document.body.dataset.mode = mode
     this.modes.forEach((button) => button.setAttribute('aria-pressed', String(button.dataset.mode === mode)))
     this.views.forEach((button) =>
-      button.setAttribute('aria-pressed', String(button.dataset.camera === camera)),
+      button.setAttribute('aria-pressed', String(!touring && button.dataset.camera === camera)),
     )
-    write(byId('camera').querySelector('span')!, camera + ' cam')
-    byId('camera').setAttribute('aria-label', camera + ' cam')
+    byId('tour').setAttribute('aria-pressed', String(touring))
+    write(byId('camera').querySelector('span')!, this.cameraLabel)
+    byId('camera').setAttribute('aria-label', this.cameraLabel)
   }
 
   private notice(message: string) {
@@ -305,13 +322,13 @@ export class Hud {
   }
 
   update(backend: string, fps: number) {
-    const { speed, radius, mode, camera } = this.flight
+    const { speed, radius, mode } = this.flight
     write(byId('speed'), speed.toFixed(2))
     write(byId('radius'), radius.toFixed(1))
     if (this.settings.open) write(byId('renderer'), backend + '  ·  ' + Math.round(fps) + ' FPS')
     if (
       document.body.dataset.mode !== mode ||
-      byId('camera').getAttribute('aria-label') !== camera + ' cam'
+      byId('camera').getAttribute('aria-label') !== this.cameraLabel
     ) {
       this.syncFlight()
     }

@@ -1,0 +1,23 @@
+export type Vec = [number, number, number]
+
+const { sin, cos } = Math
+export const ORBIT_R = 19.65
+export const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(min, v))
+export const ease = (a: number, b: number, t: number) => a + (b - a) * t
+export const arc = (x: number) => Math.atan2(sin(x), cos(x))
+export const damp = (k: number, dt: number) => 1 - Math.exp(-k * dt)
+export const smooth = (t: number) => t * t * (3 - 2 * t)
+export const scaled = (a: Vec, n: number): Vec => [a[0] * n, a[1] * n, a[2] * n]
+export const dot = (a: Vec, b: Vec) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+export const sum = (a: Vec, b: Vec): Vec => [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+export const zero = (): Vec => [0, 0, 0]
+
+export function basis(yaw: number, pitch: number, roll: number) {
+  const horizontal: Vec = [cos(yaw), 0, -sin(yaw)]
+  const up: Vec = [-sin(yaw) * sin(pitch), cos(pitch), -cos(yaw) * sin(pitch)]
+  return {
+    front: [-sin(yaw) * cos(pitch), -sin(pitch), -cos(yaw) * cos(pitch)] as Vec,
+    right: sum(scaled(horizontal, cos(roll)), scaled(up, sin(roll))),
+    up: sum(scaled(horizontal, -sin(roll)), scaled(up, cos(roll))),
+  }
+}

@@ -80,6 +80,10 @@ export async function testHandheld(browser, baseURL) {
 
     await page.locator('#pause').tap()
     await page.locator('#camera').tap()
+    await page.locator('#tour').tap()
+    assert.equal(await page.locator('#camera').getAttribute('aria-label'), 'Grand tour')
+    assert.equal(await page.locator('#cameras [aria-pressed=true]').count(), 1)
+    await page.locator('#camera').tap()
     await page.locator('button[data-camera=Wide]').tap()
     assert.equal(await page.locator('#camera').getAttribute('aria-label'), 'Wide cam')
     await page.locator('#settings-button').tap()

@@ -59,15 +59,11 @@ async function setup({ w, h, gl, quality }) {
     return { cpu, ms }
   }
   window.stage = (view) => {
-    flight.reset()
-    if (view === 'edge') flight.edgeOn()
-    if (view === 'inclined') flight.distant(0.463)
-    if (view === 'distant') flight.distant()
-    if (view === 'wide') flight.camera = 'Wide'
-    if (view === 'pilot') flight.camera = 'Pilot'
-    if (view === 'flyby') flight.flyby()
-    if (view === 'surf') flight.select('surf')
+    if (!flight.preset(view, w/h)) throw Error('Unknown benchmark view: ' + view)
     for (let i=0; i<240; i++) flight.update(1/60, move)
+    if ((view === 'grazing' || view === 'free') && flight.mode !== 'free') throw Error(view+' measured as '+flight.mode)
+    if (view === 'tour' && !flight.touring) throw Error('tour benchmark has no active director')
+    return { mode: flight.mode, camera: flight.camera, radius: flight.radius }
   }
   draw()
   await drain()
@@ -78,7 +74,7 @@ async function setup({ w, h, gl, quality }) {
 const quantile = (a, q) => a.toSorted((a,b) => a-b)[Math.ceil(a.length * q) - 1]
 const digits = v => Number(v.toFixed(3))
 async function measure(page, view) {
-  await page.evaluate(view => window.stage(view), view)
+  const pose = await page.evaluate(view => window.stage(view), view)
   await page.evaluate(() => window.batch(16, false))
   const samples = []
   for (let i=0; i<rounds; i++) samples.push(await page.evaluate(() => window.batch(12, false)))
@@ -95,7 +91,7 @@ async function measure(page, view) {
       parts[stage] = digits(quantile(times,0.5) - quantile(partial,0.5))
     }
   }
-  return { view, p50ms: digits(quantile(times, 0.5)), p95ms: digits(quantile(times, 0.95)),
+  return { view, ...pose, p50ms: digits(quantile(times, 0.5)), p95ms: digits(quantile(times, 0.95)),
     cpuMs: digits(quantile(samples.map(x => x.cpu), 0.5)), omitDeltaMs: parts }
 }
 

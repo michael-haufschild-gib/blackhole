@@ -269,12 +269,14 @@ export async function createGPU(
     resolved: GPUTextureView,
     overlay: GPUBindGroup
 
-  // The full Flyby hull occupies up to 0.34 viewport heights. Other
-  // cameras top out below 0.085, including the tilted engine pods.
+  // Size the MSAA crop from the projected diameter, including while
+  // pulling away or handing the controls back to the pilot. Fixed size
+  // classes avoid reallocating textures on every frame of a camera move.
   const hullTargets: GPUTexture[] = []
-  function prepareHull(flyby: boolean) {
+  function prepareHull(diameter: number) {
     const { width: w, height: h } = canvas
-    const need = Math.min(w, h, Math.ceil(h * (flyby ? 0.41 : 0.096)) + 2)
+    const span = diameter <= 0.05 ? 0.062 : diameter <= 0.18 ? 0.22 : 0.45
+    const need = Math.min(w, h, Math.ceil(h * span) + 2)
     if (side === need) return
     side = need
     hullTargets.forEach(t => t.destroy())
@@ -306,12 +308,8 @@ export async function createGPU(
       projection[i] = (w * data[i] + (w - 2 * x - side) * data[i + 3]) / side
       projection[i + 1] = (h * data[i + 1] + (2 * y + side - h) * data[i + 3]) / side
     }
-    // Original screen position in the volume targets, before cropping.
-    projection[31] = h / w
-    projection[32] = x
-    projection[33] = y
-    projection[34] = 1 / w
-    projection[35] = 1 / h
+    // Convert reflection directions from the cropped projection.
+    projection[31] = side
     gpu.queue.writeBuffer(motion, 0, projection)
     // Resolving over transparent black yields premultiplied color and
     // fractional coverage for the narrow struts and panel edges.
@@ -414,7 +412,7 @@ export async function createGPU(
       const size = volumeSize(w, h, quality, compact)
       nearGas = target(...size, 'Gas to hull')
       volume = target(...size, 'Disk integral')
-      shipGroup = bind(model, { buffer: motion }, null, null, nearGas, sampler)
+      shipGroup = bind(model, { buffer: motion }, null, null, nearGas, sampler, null, null, null, volume)
       flareGroups = fields.map((source) =>
         corona.views.map((air) =>
           bind(flares, { buffer: frame }, null, null, nearGas, repeat, null, noise, source, null, air),
@@ -451,7 +449,7 @@ export async function createGPU(
       }
       const air = corona.advance(encoder, current, clock, steps)
       pass(encoder, volume, integrate, volumeGroups[current][air])
-      if (shipData) prepareHull(data[33] > 0)
+      if (shipData) prepareHull(data[34])
       const crop = shipData ? drawShip(encoder, shipData) : undefined
       const instances = strandCount(data, compact)
       pass(encoder, full, scene, sceneGroups[current][air], crop, flareGroups[current][air], instances)

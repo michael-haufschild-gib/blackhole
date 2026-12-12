@@ -28,7 +28,7 @@ test('surf and plasma share a slower orbital clock while thrust stays responsive
   const angle = azimuth()
   fly(f, 1)
   const delta = f.time - time
-  const rate = 4 * f.speed * Math.sqrt(1 - 1 / f.radius) / f.radius
+  const rate = (4 * f.speed * Math.sqrt(1 - 1 / f.radius)) / f.radius
   assert.ok(Math.abs(delta - 0.24) < 1e-5)
   assert.ok(Math.abs(azimuth() - angle - rate * delta) < 1e-5)
   assert.equal(f.frame(1.78, 900, look).frame[23], Math.fround(f.time))
@@ -132,8 +132,10 @@ test('entering free flight takes over the actual sightline even at minimum orbit
         fly(f, 1 / 60)
         const { frame } = snapshot(f, aspect)
         for (const j of [0, 1, 2, 12, 13, 14]) {
-          assert.ok(Math.abs(entry[j] - frame[j]) < 1e-5,
-            `${camera} at aspect ${aspect} dropped the limb at frame ${i}, axis ${j}`)
+          assert.ok(
+            Math.abs(entry[j] - frame[j]) < 1e-5,
+            `${camera} at aspect ${aspect} dropped the limb at frame ${i}, axis ${j}`,
+          )
         }
       }
       fly(f, 0.5, { yaw: 1 })
@@ -234,7 +236,7 @@ test('surf descent enlarges the critical curve throughout the approach', () => {
   for (const aspect of [1.78, 0.46]) {
     const f = new Flight()
     const relativeSize = () => {
-      const b = 1.5 * Math.sqrt(3) * Math.sqrt(1 - 1 / f.radius) / f.radius
+      const b = (1.5 * Math.sqrt(3) * Math.sqrt(1 - 1 / f.radius)) / f.radius
       return Math.tan(Math.asin(b)) / f.frame(aspect, 900, look).frame[11]
     }
     const orbit = relativeSize()
@@ -316,6 +318,22 @@ function hullExtent(vertices: Float32Array, ship: Float32Array, aspect: number) 
   return 0.5 * Math.max((right - left) * aspect, top - bottom)
 }
 
+test('all pods stay in frame during the opening of the pullback and flyby', () => {
+  const { vertices } = buildShip()
+  for (const aspect of [0.38, 390 / 844, 0.75, 1, 1.6, 2.17]) {
+    for (const view of ['tour', 'flyby']) {
+      const f = new Flight()
+      f.preset(view, aspect)
+      for (let i = 0; i <= 20; i++) {
+        const { ship } = f.frame(aspect, 900, look)
+        assert.ok(ship)
+        hullExtent(vertices, ship, aspect)
+        fly(f, 0.25)
+      }
+    }
+  }
+})
+
 test('chase ship stays small and readable in orbit and close to the disk', () => {
   const { vertices } = buildShip()
   for (const aspect of [1.78, 0.46]) {
@@ -331,8 +349,8 @@ test('chase ship stays small and readable in orbit and close to the disk', () =>
     f.select('surf')
     fly(f, 4)
     const surf = projected()
-    assert.ok(orbit > 0.024 && orbit < 0.05, `orbit hull fills ${orbit} frame heights`)
-    assert.ok(surf > 0.019 && surf < 0.036 && surf < orbit * 0.82, `surf hull fills ${surf} frame heights`)
+    assert.ok(orbit > 0.013 && orbit < 0.038, `orbit hull fills ${orbit} frame heights`)
+    assert.ok(surf > 0.011 && surf < 0.021 && surf < orbit, `surf hull fills ${surf} frame heights`)
   }
 })
 

@@ -26,6 +26,7 @@ function keyboard(hud: Hud, flight: Flight) {
       flight.flyby()
       hud.setMode('orbit')
     },
+    Digit5: () => hud.toggleTour(),
     Space: () => hud.togglePause(),
     KeyC: () => hud.cycleCamera(),
     KeyF: () => hud.toggleFullscreen(),

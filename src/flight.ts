@@ -1,8 +1,23 @@
 import { CRITICAL_B } from './geodesics.ts'
+import { Chase } from './flight/chase.ts'
+import { tourPath } from './flight/tour.ts'
+import {
+  arc,
+  basis,
+  clamp,
+  damp,
+  dot,
+  ease,
+  ORBIT_R,
+  scaled,
+  smooth,
+  sum,
+  zero,
+  type Vec,
+} from './flight/geometry.ts'
 
 export type Mode = 'orbit' | 'free' | 'surf'
 export type Camera = 'Chase' | 'Wide' | 'Pilot' | 'Flyby'
-export type Vec = [number, number, number]
 export type Controls = {
   thrust: number
   strafe: number
@@ -14,30 +29,11 @@ export type Controls = {
 
 const { sin, cos, hypot } = Math
 export const DEFAULT_DOPPLER = 0.45
-const ORBIT_R = 19.65
 const OUTER_ORBIT = 72
-const ORBIT_INCLINE = 0.092
+const ORBIT_INCLINE = 0.043
 const SURF_R = 8.8
+const SURF_HEIGHT = 0.236
 const C = 4
-const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(min, v))
-const ease = (a: number, b: number, t: number) => a + (b - a) * t
-const arc = (x: number) => Math.atan2(sin(x), cos(x))
-const damp = (k: number, dt: number) => 1 - Math.exp(-k * dt)
-const smooth = (t: number) => t * t * (3 - 2 * t)
-const scaled = (a: Vec, n: number): Vec => [a[0] * n, a[1] * n, a[2] * n]
-const dot = (a: Vec, b: Vec) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-const sum = (a: Vec, b: Vec): Vec => [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
-const zero = (): Vec => [0, 0, 0]
-
-function basis(yaw: number, pitch: number, roll: number) {
-  const horizontal: Vec = [cos(yaw), 0, -sin(yaw)]
-  const up: Vec = [-sin(yaw) * sin(pitch), cos(pitch), -cos(yaw) * sin(pitch)]
-  return {
-    front: [-sin(yaw) * cos(pitch), -sin(pitch), -cos(yaw) * cos(pitch)] as Vec,
-    right: sum(scaled(horizontal, cos(roll)), scaled(up, sin(roll))),
-    up: sum(scaled(horizontal, -sin(roll)), scaled(up, cos(roll))),
-  }
-}
 
 // Apply a lens offset *in camera space*. Adding it to world yaw would
 // shorten its horizontal projection as the observer climbs over the pole.
@@ -58,6 +54,7 @@ export class Flight {
     return this.view
   }
   set camera(value: Camera) {
+    this.tourTime = undefined
     if (this.view !== value) {
       this.shotStart = this.time
       this.lockedAt = undefined
@@ -85,7 +82,7 @@ export class Flight {
   private aspect = 16 / 9
   private trackingPhase = 1
   private surfSpeed = 0.48
-  private surfHeight = 0.236
+  private surfHeight = SURF_HEIGHT
   private offset = 0
   private aim = 0
   private velocity = zero()
@@ -93,8 +90,12 @@ export class Flight {
   private settling = 0
   private angleSpeed = 0
   private frameBuffer = new Float32Array(36)
-  private shipBuffer = new Float32Array(32)
-  private shipSize = 0
+  private chase = new Chase()
+  private tourTime: number | undefined = undefined
+
+  get touring() {
+    return this.tourTime !== undefined
+  }
 
   get position(): Vec {
     return scaled(basis(this.theta, this.elevation, 0).front, -this.radius)
@@ -112,9 +113,74 @@ export class Flight {
     Object.assign(this, new Flight())
   }
 
+  // Shared by URL entry and recorded flights. Free flight releases the
+  // lens immediately, before the first frame establishes the aspect.
+  preset(name: string, aspect: number) {
+    switch (name) {
+      case 'tour':
+        this.tour()
+        break
+      case 'flyby':
+        this.flyby()
+        break
+      case 'grazing':
+        this.grazing()
+        break
+      case 'edge':
+        this.edgeOn()
+        break
+      case 'distant':
+        this.distant()
+        break
+      case 'inclined':
+        this.distant(0.463)
+        break
+      case 'orbit':
+        this.reset()
+        break
+      case 'surf':
+      case 'free':
+        this.reset()
+        this.aspect = aspect
+        this.select(name)
+        break
+      case 'wide':
+      case 'pilot':
+        this.reset()
+        this.camera = name === 'wide' ? 'Wide' : 'Pilot'
+        break
+      default:
+        return false
+    }
+    return true
+  }
+
   flyby() {
     this.reset()
     this.camera = 'Flyby'
+  }
+
+  tour() {
+    this.reset()
+    this.chase.depart()
+    this.tourTime = 0
+  }
+
+  private direct(dt: number, c: Controls) {
+    if (this.tourTime === undefined) return
+    if (c.thrust || c.strafe || c.rise || c.boost || c.yaw || c.pitch) {
+      this.tourTime = undefined
+      return
+    }
+    const t = this.tourTime + dt
+    const path = tourPath(t, ORBIT_INCLINE)
+    this.guide(path.surf ? 'surf' : 'orbit')
+    this.orbitR = path.radius
+    this.orbitE = path.elevation
+    this.surfHeight = path.surf ? path.height : SURF_HEIGHT
+    this.offset = path.offset
+    this.aim = path.aim
+    this.tourTime = path.finished ? undefined : t
   }
 
   // Look along the orbital flow, high enough to see the pressure fronts
@@ -136,7 +202,7 @@ export class Flight {
     this.pitch = 0.044
   }
 
-  distant(incline = ORBIT_INCLINE) {
+  distant(incline = 0.092) {
     this.reset()
     this.radius = this.orbitR = OUTER_ORBIT
     this.speed = Math.sqrt(0.5 / (OUTER_ORBIT - 1))
@@ -145,6 +211,11 @@ export class Flight {
   }
 
   select(mode: Mode) {
+    this.tourTime = undefined
+    this.guide(mode)
+  }
+
+  private guide(mode: Mode) {
     if (mode === this.mode) return
     if (mode === 'free' && this.mountPhase > 0) this.releaseMount()
     this.mode = mode
@@ -177,6 +248,8 @@ export class Flight {
 
   drag(dx: number, dy: number) {
     if (!dx && !dy) return
+    this.tourTime = undefined
+    this.chase.steer(dx, dy)
     if (this.mode === 'orbit') {
       this.lockedAt ??= this.time
       this.orbitDrag -= dx
@@ -188,6 +261,8 @@ export class Flight {
   }
 
   zoom(delta: number) {
+    if (!delta) return
+    this.tourTime = undefined
     const factor = Math.exp(clamp(delta, -0.6, 0.6))
     if (this.mode === 'free') this.freeSpeed = clamp(this.freeSpeed / factor, 0.2, 2)
     else if (this.mode === 'surf') this.orbitR = clamp(this.orbitR * factor, 4.45, 13.2)
@@ -247,7 +322,7 @@ export class Flight {
     this.theta += this.angleSpeed * orbitStep + turn
     const glide = 1 - this.settling * this.settling
     // Keep looking along the approaching limb as its angular radius grows.
-    const arcRadius = Math.asin(CRITICAL_B * Math.sqrt(1 - 1 / this.radius) / this.radius)
+    const arcRadius = Math.asin((CRITICAL_B * Math.sqrt(1 - 1 / this.radius)) / this.radius)
     const shoulder = Math.max(0.115, arcRadius - 0.067) - 0.022 * sin(this.time * 0.35)
     const yaw = this.theta + (surf ? -shoulder * glide + this.offset : 0)
     const pitch = this.elevation + (surf ? -0.043 + this.aim + 0.007 * sin(this.time * 0.7) : 0.044)
@@ -260,10 +335,12 @@ export class Flight {
 
   update(dt: number, c: Controls) {
     if (!dt) return
+    this.direct(dt, c)
     // Keep controls in real time. Reduce the time compression of both
     // the Keplerian flow and the ship's orbit as the camera descends.
     const orbitStep = dt * (1 - 0.76 * this.surf)
     this.time += orbitStep
+    this.chase.advance(dt)
     this.settling = Math.max(0, this.settling - dt * 0.5)
     this.orbitPhase = clamp(this.orbitPhase + (this.mode === 'orbit' ? dt : -dt), 0, 1)
     this.mountPhase = clamp(this.mountPhase + (this.mode === 'orbit' ? dt : -dt), 0, 1)
@@ -299,12 +376,16 @@ export class Flight {
     // disk comes into view. The framing stays fixed during a drag.
     const retreat = clamp((this.radius - 23) / 48, 0, 1)
     const distant = smooth(retreat)
-    const narrow = clamp((1.17 - aspect) / 0.42, 0, 1)
+    const narrow = clamp((1.42 - aspect) / 0.5, 0, 1)
     // Keep the focal length coupled to the actual approach, even while
     // transitioning from orbit. Wide and free flight retain their own lenses.
-    const manual = (0.359 + 0.15 * range + 0.085 * this.boost) * portrait
-    const lens = (0.144 + 0.047 * pull * orbit * (1 - distant) + 0.267 * range ** 1.78 + 0.04 * this.boost)
-      * Math.max(1, 0.675 / aspect)
+    // On approach widen the manual lens so some escaping rays stay
+    // in the corners. Leave heading entirely under the pilot's control.
+    const approach = smooth(clamp((5.72 - this.radius) / 3.6, 0, 1))
+    const manual = (0.359 + 0.15 * range + 0.49 * approach + 0.085 * this.boost) * portrait
+    const lens =
+      (0.144 + (0.069 + 0.031 * pull) * orbit * (1 - distant) + 0.267 * range ** 1.78 + 0.04 * this.boost) *
+      Math.max(1, ease(0.675, 0.792, orbit) / aspect)
     const tracking = smooth(this.trackingPhase)
     let fov = wide ? 1.17 * (manual + 0.081 * this.surf * portrait) : ease(manual, lens, tracking)
     if (!wide) fov *= 1 - 0.079 * this.surf
@@ -312,11 +393,10 @@ export class Flight {
     const roll = this.roll + this.bankOffset
     let axes = basis(this.yaw, this.pitch, roll)
     if (mount > 0 && (this.camera === 'Chase' || this.camera === 'Pilot')) {
-      const offset = ease(0.14 - 0.09 * pull, -0.117, narrow)
+      const offset = ease(0.046 - 0.007 * pull, 0.027, narrow)
       const pan = (offset * (1 - distant) * (1 - smooth(near)) + limb) * mount
-      const bank = ease(roll, 0.095, narrow * mount)
-      const lift = (-0.032 + 0.035 * narrow * (1 - distant)) * mount + pan * sin(bank)
-      axes = offsetBasis(this.yaw, this.pitch, pan * cos(bank), lift, bank)
+      const lift = ease(ease(-0.048, -0.073, narrow), -0.032, distant) * mount + pan * sin(roll)
+      axes = offsetBasis(this.yaw, this.pitch, pan * cos(roll), lift, roll)
     }
     if (wide && limb > 0 && mount > 0) {
       axes = offsetBasis(this.yaw, this.pitch, limb * mount, 0, roll)
@@ -362,109 +442,12 @@ export class Flight {
     const [exposure, bloom, light, stars, doppler = DEFAULT_DOPPLER] = look
     f.set([exposure, bloom, light, stars], 16)
     f.set([this.boost, this.surf, doppler, this.time], 20)
-    const model = this.camera === 'Pilot' ? null : this.shipTransform(axes, aspect, pos, wide, orbit)
-    f[32] = model ? 1 : 0
-    f[33] = this.camera === 'Flyby' ? 1 : 0
-    f[34] = model ? this.shipSize : 0
+    f[32] = 0
+    f[33] = Number(this.camera === 'Flyby')
+    f[34] = 0
     f[35] = this.surge
-    if (model) {
-      // The lens response is evaluated at the projected thruster positions
-      // so the light streaks follow each pod exactly through banks and rolls.
-      for (let i = 0; i < 4; i++) {
-        const x = 0.818 * sin((i * Math.PI) / 2),
-          y = 0.818 * cos((i * Math.PI) / 2)
-        const project = (j: number) => model[j] * x + model[j + 4] * y + model[j + 8] * 0.27 + model[j + 12]
-        const w = project(3)
-        f[24 + i * 2] = 0.5 + (0.5 * project(0)) / w
-        f[25 + i * 2] = 0.5 - (0.5 * project(1)) / w
-      }
-    }
-    return { frame: f, ship: model }
-  }
-
-  private shipPosition(
-    flyby: boolean, wide: boolean, aspect: number, orbit: number,
-    size: number, elapsed: number, sweep: number,
-  ) {
-    let cx = flyby
-      ? ease(-0.38, -Math.min(0.69, 1.0 - ((0.48 * size) / aspect) * 2) - 0.78 * sweep, orbit)
-      : 0.014 * sin(this.time * 0.34) - 0.008 * this.surf
-    let cy = flyby
-      ? ease(-0.22, 0.18 + 0.24 * sweep - 0.026 * sin(0.39 * elapsed), orbit)
-      : -ease(0.45, 0.58, smooth(clamp((aspect - 0.7) / 0.3, 0, 1)))
-        + 0.008 * sin(this.time * 0.95) + 0.159 * this.surf
-    if (!wide && !flyby && orbit > 0) {
-      const wideShot = clamp((aspect - 0.94) / 0.38, 0, 1)
-      cx += (ease(0.32, -0.43, wideShot) + 0.13 * sin(0.112 * this.time)) * orbit
-      cy += (ease(0.34, 0.275, wideShot) + 0.064 * cos(this.time * 0.162)) * orbit
-    }
-    // Let the ship drift within the chase frame, with stronger buffeting
-    // in the gas. This never alters the optical axis or the lens.
-    const chop = (0.22 + 0.23 * this.surge + 0.66 * this.boost) * this.surf
-    cx += chop * (0.025 * sin(1.43 * this.time) + 0.008 * sin(3.57 * this.time))
-    cy += chop * (0.024 * cos(1.62 * this.time) + 0.013 * sin(4.4 * this.time))
-    return { cx, cy }
-  }
-
-  private attitude(flyby: boolean, elapsed: number) {
-    const bank = this.roll * 0.64
-    const spin = 0.24 + 0.072 * sin(this.time * 0.44) + bank
-    return flyby
-      ? basis(-0.391 - 0.19 * sin(0.27 * elapsed), 0.18 + 0.17 * sin(0.15 * elapsed), 0.31 + elapsed * 0.088)
-      : basis(
-          0.29 + 0.13 * cos(this.time * 0.33) + bank + 0.12 * this.surf * sin(1.7 * this.time),
-          0.34 + 0.06 * sin(this.time * 0.54) + 0.1 * this.surf * sin(1.26 * this.time),
-          spin + this.time * 0.087 + this.surf * 0.08 * sin(0.83 * this.time),
-        )
-  }
-
-  private projectedSize(flyby: boolean, wide: boolean, sweep: number, orbit: number, aspect: number) {
-    const chase = ease(0.075 - 0.044 * this.surf, 0.044, orbit)
-    return (
-      (flyby ? 0.333 - 0.114 * sweep : wide ? 0.031 - 0.012 * this.surf : chase) *
-      Math.min(1, (flyby ? 0.88 : 1.22) * aspect + 0.115)
-    )
-  }
-
-  private shipTransform(
-    view: ReturnType<typeof basis>,
-    aspect: number,
-    pos: Vec,
-    wide: boolean,
-    orbit: number,
-  ) {
-    // Render the chase craft in a local reference frame to avoid losing
-    // detail when the ratio of the world and vehicle scales is very large.
-    const flyby = this.camera === 'Flyby'
     const elapsed = this.time - this.shotStart
-    const sweep = 0.5 - 0.5 * cos(0.17 * elapsed)
-    const size = this.projectedSize(flyby, wide, sweep, orbit, aspect)
-    this.shipSize = size
-    const rotation = this.attitude(flyby, elapsed)
-    const columns = [rotation.right, rotation.up, scaled(rotation.front, -1)]
-    const distance = 9
-    const { cx, cy } = this.shipPosition(flyby, wide, aspect, orbit, size, elapsed, sweep)
-    const ship = this.shipBuffer
-    for (let i = 0; i < 3; i++) {
-      const [x, y, z] = columns[i]
-      ship.set([(distance * x * size) / aspect - cx * z, distance * y * size - cy * z, -1.05 * z, -z], i * 4)
-    }
-    ship.set([distance * cx, distance * cy, distance * 0.5, distance], 12)
-    const sun = scaled(pos, -1 / this.radius)
-    const lamp: Vec = flyby
-      ? [0.914, 0.1, -0.393]
-      : [dot(sun, view.right), dot(sun, view.up), -dot(sun, view.front)]
-    // Project world +Y into the same local frame as the light source.
-    const diskNormal: Vec = [view.right[1], view.up[1], -view.front[1]]
-    for (let i = 0; i < 3; i++) {
-      ship[28 + i] = dot(columns[i], diskNormal)
-      ship[16 + i] = dot(columns[i], lamp)
-      ship[20 + i] = distance * columns[i][2]
-    }
-    ship[19] =
-      (flyby ? 1.65 : clamp(1.24 * Math.sqrt(ORBIT_R / this.radius), 0.6, 2.15)) * (1 + 0.1 * this.surge)
-    ship[23] = flyby ? 0 : orbit * (wide ? 0.62 : 1)
-    ship.set([this.time, this.throttle, this.boost, this.surf], 24)
-    return ship
+    const ship = this.camera === 'Pilot' ? null : this.chase.project(this, f, axes, pos, orbit, wide, elapsed)
+    return { frame: f, ship }
   }
 }

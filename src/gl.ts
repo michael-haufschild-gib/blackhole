@@ -63,7 +63,6 @@ export async function createGL(canvas: HTMLCanvasElement, assets: Assets): Promi
   const clock = new FluidClock(gl.getParameter(gl.UNIFORM_BUFFER_OFFSET_ALIGNMENT))
   const clocks = uniform(clock.data.byteLength)
   const shipBuffer = uniform(144)
-  const viewport = new Float32Array(4)
   const indexCount = assets.mesh.indices.length
   const vao = gl.createVertexArray()
   gl.bindVertexArray(vao)
@@ -157,11 +156,6 @@ export async function createGL(canvas: HTMLCanvasElement, assets: Assets): Promi
   function resize(w: number, h: number, quality?: string) {
     gl.bindRenderbuffer(gl.RENDERBUFFER, depth)
     gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, w, h)
-    // The GL ship pass uses the entire canvas.
-    viewport[2] = 1 / w
-    viewport[3] = 1 / h
-    gl.bindBuffer(gl.UNIFORM_BUFFER, shipBuffer)
-    gl.bufferSubData(gl.UNIFORM_BUFFER, 128, viewport)
     allocate(scene, w, h)
     allocate(volume, ...volumeSize(w, h, quality, compact))
     for (let i = 0; i < small.length; i++) {

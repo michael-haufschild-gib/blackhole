@@ -64,13 +64,8 @@ async function renderer() {
 
 function run(engine: Renderer) {
   document.documentElement.dataset.renderer = engine.name
-  if (params.get('view') === 'wide') flight.camera = 'Wide'
-  if (params.get('view') === 'flyby') flight.flyby()
-  if (params.get('view') === 'grazing') flight.grazing()
-  if (params.get('view') === 'edge') flight.edgeOn()
-  if (params.get('view') === 'distant') flight.distant()
-  if (params.get('view') === 'inclined') flight.distant(0.463)
-  if (params.get('view') === 'surf') hud.setMode('surf')
+  const view = params.get('view')
+  if (view) flight.preset(view, canvas.clientWidth / Math.max(1, canvas.clientHeight))
   if (params.get('hud') === '0') hud.setHidden(true)
   if (lowMotion && !hud.hidden) hud.togglePause()
   let previous = 0,
