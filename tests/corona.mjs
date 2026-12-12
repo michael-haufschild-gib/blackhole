@@ -68,7 +68,12 @@ try {
     // Enable test data uploads only for this fixture's two state textures.
     const allocate = gpu.createTexture.bind(gpu)
     gpu.createTexture = (desc) => allocate({ ...desc, usage: desc.usage | GPUTextureUsage.COPY_DST })
-    const corona = await createCorona(gpu, repeat, noise, fields, compact)
+    const clock = new FluidClock(gpu.limits.minUniformBufferOffsetAlignment)
+    const uniforms = gpu.createBuffer({
+      size: clock.data.byteLength,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    })
+    const corona = await createCorona(gpu, repeat, noise, fields, clock, uniforms, compact)
     delete gpu.createTexture
     const pipeline = await gpu.createRenderPipelineAsync({
       layout: 'auto',
@@ -78,11 +83,6 @@ try {
         entryPoint: 'evolve',
         targets: [{ format: 'rgba16float' }],
       },
-    })
-    const clock = new FluidClock(gpu.limits.minUniformBufferOffsetAlignment)
-    const uniforms = gpu.createBuffer({
-      size: clock.data.byteLength,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     })
     const groups = fields.map((field) =>
       Array.from({ length: clock.slots }, (_, i) =>
@@ -121,8 +121,9 @@ try {
         pass.draw(3)
         pass.end()
         disk = 1 - disk
+        corona.advance(cmd, disk, i)
       }
-      const selected = corona.advance(cmd, disk, clock, steps)
+      const selected = corona.current
       if (read) {
         cmd.copyTextureToBuffer(
           { texture: corona.textures[selected] },
@@ -271,6 +272,13 @@ try {
     inspect(600, coarse)
     const paused = await step(600, true)
     if (coarse.some((v, i) => v !== paused[i])) throw Error('Gas advanced while paused')
+    async function fastForward() {
+      const fast = await step(608, true)
+      for (const r of [4, 10]) track(608, coarse, fast, r)
+      for (let t = 616; t < 720; t += 8) await step(t, false)
+      inspect(720, await step(720, true))
+    }
+    await fastForward()
     const reset = await step(0, true)
     if (initial.some((v, i) => v !== reset[i])) throw Error('Warm restart was not deterministic')
 
@@ -290,13 +298,15 @@ try {
       const state = new Float16Array(16 * 4 * 4 * 4)
       for (let i = 3; i < state.length; i += 4) state[i] = i < state.length / 2 ? lower : upper
       const cmd = gpu.createCommandEncoder()
-      const prior = corona.advance(cmd, disk, clock, 0)
+      const prior = corona.current
       gpu.queue.writeTexture(
         { texture: corona.textures[prior], origin: [0, h / 2 - 2, layers / 2 - 2] },
         state, { bytesPerRow: 128, rowsPerImage: 4 }, [16, 4, 4],
       )
-      clock.data[1] = 1 / 60
-      const next = corona.advance(cmd, disk, clock, 1)
+      clock.data[3] = 1 / 60
+      gpu.queue.writeBuffer(uniforms, 0, clock.data.buffer, 0, 16)
+      corona.advance(cmd, disk, 0)
+      const next = corona.current
       cmd.copyTextureToBuffer(
         { texture: corona.textures[next], origin: [8, h / 2, layers / 2 - 1] },
         { buffer: staging, bytesPerRow: 256, rowsPerImage: 1 }, [1, 1, 2],
@@ -343,8 +353,9 @@ try {
       assert.ok(Math.abs(s.mean) < 0.05 && s.sd > 0.17 && s.sd < 0.22, 'Gas perturbation range')
     }
   }
-  for (const { peak, cells, expected } of travel) {
-    assert.ok(peak > 0.8 && Math.abs(cells / expected - 1) < 0.2, 'Lost differential rotation')
+  for (const { tick, r, peak, cells, expected } of travel) {
+    assert.ok(peak > 0.8 && Math.abs(cells / expected - 1) < 0.2,
+      `Lost differential rotation at tick ${tick}, ${r} Rs: ${cells} cells, expected ${expected}`)
   }
   for (const { sign, replenished, rising, sinking, same, outward } of plumes) {
     const face = sign > 0 ? 'upper' : 'lower'

@@ -1,7 +1,44 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { AutoScale, dimensions } from '../src/render/resolution.ts'
-import { strandCount, volumeSize } from '../src/render/flow.ts'
+import { FramePacer } from '../src/render/pacing.ts'
+import { FluidClock, strandCount, volumeSize } from '../src/render/flow.ts'
+
+test('gas covers the full flight interval at high warp and on slow displays', () => {
+  const clock = new FluidClock(256)
+  const frame = new Float32Array(36)
+  const stride = clock.stride / 4
+  const count = clock.update(frame)
+  assert.equal(count, 17, 'one seed plus sixteen warm-up steps')
+  assert.equal(clock.data[1], 0)
+  for (let i = 0; i < count; i++) assert.equal(clock.advancesColumn(i), i === count - 1)
+  const initial = clock.data.slice(0, count * stride)
+  for (const dt of [1 / 120, 1 / 60, 2 / 30, 0.13, 8 / 60, 0.25, 0.3]) {
+    const start = frame[23]
+    frame[23] += dt
+    const steps = clock.update(frame)
+    let time = start
+    let column = start
+    for (let i = 0; i < steps; i++) {
+      const delta = clock.data[i * stride + 1]
+      assert.ok(delta > 0 && delta < 0.0169, 'unstable or spurious reset step')
+      time += delta
+      if (clock.advancesColumn(i)) {
+        const dt3d = clock.data[i * stride + 3]
+        assert.ok(dt3d > 0 && dt3d <= 4 * 0.0169)
+        column += dt3d
+        assert.ok(Math.abs(time - column) < 1e-6)
+      }
+      assert.ok(Math.abs(clock.data[i * stride] - time) < 1e-6, 'disk skipped part of the frame')
+    }
+    assert.ok(Math.abs(time - frame[23]) < 1e-6)
+    assert.ok(Math.abs(column - frame[23]) < 1e-6)
+    assert.equal(clock.update(frame), 0)
+  }
+  frame[23] = 0
+  assert.equal(clock.update(frame), count)
+  assert.deepEqual(clock.data.slice(0, count * stride), initial)
+})
 
 test('local plasma detail follows both disk faces and skips distant or hidden draws', () => {
   const frame = new Float32Array([0, 0.236, 8.8])
@@ -74,4 +111,71 @@ test('Retina Auto drops unsustainable 51 FPS and leaves slower quality modes alo
   auto.observe(51)
   assert.ok(auto.level < 1, 'repeated 33ms frames count as load')
   assert.deepEqual(size('High'),high)
+})
+
+test('a display capped at 30 Hz holds full resolution while a GPU delivering half rate sheds load', () => {
+  for (const compact of [true, false]) {
+    const capped = new AutoScale(compact)
+    const busy = new AutoScale(compact)
+    for (let i = 0; i < 8; i++) {
+      capped.observe(30, 30)
+      busy.observe(30, 60)
+    }
+    assert.equal(capped.level, 1, '30 Hz power saving mistaken for GPU pressure')
+    assert.ok(busy.level < 0.84)
+    for (let i = 0; i < 200; i++) busy.observe(30, 30)
+    assert.equal(busy.level, 1, 'failed to recover at a 30 Hz refresh lock')
+  }
+})
+
+test('busy GPU never has more than two outstanding submissions and a lost device releases the slot', async () => {
+  const pace = new FramePacer()
+  const first = Promise.withResolvers<void>()
+  const second = Promise.withResolvers<void>()
+  assert.ok(pace.admit(0))
+  pace.track(first.promise)
+  assert.ok(pace.admit(17))
+  pace.track(second.promise)
+  assert.equal(pace.admit(33), false)
+  first.resolve()
+  await first.promise
+  assert.ok(pace.admit(50))
+  pace.track(new Promise(() => {}))
+  second.reject(Error('device lost'))
+  await Promise.resolve()
+  assert.equal(pace.admit(67), true)
+})
+
+async function display(pace: FramePacer, hz: number, workload: number, second: number) {
+  let delivered = 0
+  const jobs = []
+  for (let frame = 1; frame <= hz; frame++) {
+    const now = (second + frame / hz) * 1000
+    while (jobs[0]?.end <= now) jobs.shift()?.resolve()
+    await Promise.resolve()
+    if (!pace.admit(now)) continue
+    delivered++
+    const { promise, resolve } = Promise.withResolvers<void>()
+    jobs.push({ end: Math.max(now, jobs.at(-1)?.end ?? 0) + workload, resolve })
+    pace.track(promise)
+  }
+  for (const job of jobs) job.resolve()
+  return { delivered, target: pace.target(1000) }
+}
+
+test('a fast display stays native when possible and runs evenly when GPU-bound', async () => {
+  for (const hz of [30, 60, 90, 120]) {
+    const pace = new FramePacer()
+    const fast = await display(pace, hz, 6, 0)
+    assert.equal(fast.delivered, hz)
+    assert.equal(fast.target, Math.min(60, hz))
+    if (hz <= 60) continue
+    const busy = await display(pace, hz, 14, 1)
+    assert.ok(busy.delivered < hz)
+    assert.equal(busy.target, hz / 2)
+    const steady = await display(pace, hz, 14, 2)
+    assert.equal(steady.delivered, hz / 2)
+    for (let i = 0; i < 5; i++) await display(pace, hz, 6, i + 3)
+    assert.equal((await display(pace, hz, 6, 8)).delivered, hz)
+  }
 })

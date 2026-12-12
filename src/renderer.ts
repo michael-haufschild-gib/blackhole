@@ -6,6 +6,7 @@ export const COMPACT_VAPOR_SIZE = 64
 
 export interface Renderer {
   name: string
+  submitted?(): Promise<void>
   resize(width: number, height: number, quality?: string): void
   draw(frame: Float32Array<ArrayBuffer>, ship: Float32Array<ArrayBuffer> | null): void
 }

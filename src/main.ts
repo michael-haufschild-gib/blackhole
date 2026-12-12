@@ -1,6 +1,7 @@
 import { Flight } from './flight.ts'
 import { Soundscape } from './sound.ts'
 import { AutoScale, dimensions } from './render/resolution.ts'
+import { FramePacer } from './render/pacing.ts'
 import { compactDevice, loadAssets, type Renderer } from './renderer.ts'
 import { input } from './input.ts'
 import { Hud } from './hud.ts'
@@ -73,6 +74,7 @@ function run(engine: Renderer) {
     count = 0,
     fps = 0
   const adaptive = new AutoScale(compact)
+  const pacing = new FramePacer()
   let dirty = true,
     first = true
   let currentScale = ''
@@ -113,7 +115,8 @@ function run(engine: Renderer) {
     if (!start) start = now
     if (now - start < 500) return
     fps = Math.round((count * 1000) / (now - start))
-    if (!hud.paused && hud.quality === 'Auto' && adaptive.observe(fps)) dirty = true
+    const target = pacing.target(now - start)
+    if (!hud.paused && hud.quality === 'Auto' && adaptive.observe(fps, target)) dirty = true
     count = 0
     start = now
     hud.update(engine.name, hud.paused ? 0 : fps)
@@ -134,18 +137,21 @@ function run(engine: Renderer) {
     if (stopped) return
     requestAnimationFrame(tick)
     if (document.hidden) return
-    const elapsed = previous ? (now - previous) / 1000 : 0
-    previous = now
     meter(now)
     if (currentScale !== hud.quality + ':' + devicePixelRatio) dirty = true
-    if (dirty) size()
+    if (hud.paused) previous = now
     if (hud.paused && !dirty) return
+    if (!pacing.admit(now)) return
+    const elapsed = previous ? (now - previous) / 1000 : 0
+    previous = now
+    if (dirty) size()
     const dt = hud.paused ? 0 : Math.min(0.065, elapsed) * hud.rate
     const movement = controls()
     flight.update(dt, movement)
     sound.update(flight.throttle, flight.boost, Math.min(1, 3 / flight.radius), flight.surf, flight.surge)
     const { frame, ship } = flight.frame(canvas.width / canvas.height, canvas.height, hud.look)
     engine.draw(frame, ship)
+    pacing.track(engine.submitted?.())
     present()
   }
   requestAnimationFrame(tick)

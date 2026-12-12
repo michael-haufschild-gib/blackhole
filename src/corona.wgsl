@@ -56,7 +56,7 @@ fn evolve(@builtin(global_invocation_id) id: vec3u) {
   let energy = 1.20*source.y+0.70*source.x+0.41*base.w+0.25*source.w-0.012;
   let seed = 1.2*source.w+0.44*source.z;
   let radialField = source.x-0.7*source.z;
-  let dt = tick.clock.y;
+  let dt = tick.clock.w;
   if (dt<=0.0) {
     // Match the variance after trilinear transport has softened sharp peaks.
     textureStore(next,id,vec4f(0.85*rho,0.79*energy,0.078*source.z+0.084*up*(energy-0.26*rho),0.81*seed));

@@ -28,10 +28,18 @@ export function strandCount(frame: Float32Array, compact: boolean) {
   return 18 * 16 * (compact ? 4 : 8)
 }
 
+// The column can take up to four disk steps at a time. A negative
+// interval defers it. Zero seeds it once from the warmed disk.
+function columnStep(index: number, last: boolean, reset: boolean, dt: number) {
+  if (reset) return last ? 0 : -1
+  const batch = (index % 4) + 1
+  return last || batch === 4 ? batch * dt : -1
+}
+
 // Shared by both renderers. Each substep gets a separate aligned vec4,
 // since a queue write cannot change a uniform midway through a submission.
 export class FluidClock {
-  readonly slots = 1 + 16
+  readonly slots = 18
   readonly stride: number
   readonly data: Float32Array<ArrayBuffer>
   private last = -Infinity
@@ -46,17 +54,23 @@ export class FluidClock {
     const elapsed = now - this.last
     if (elapsed === 0) return 0
     this.last = now
-    const reset = elapsed < 0 || elapsed > 0.3
-    // Ignore tiny timestamp rounding at 60 Hz. Limit catch-up work even
-    // when a fast simulation clock advances several frames at once.
-    const count = reset ? this.slots : Math.max(1, Math.min(4, Math.ceil(elapsed * 60 - 0.01)))
-    const dt = reset ? 1 / 60 : Math.min(1 / 60, elapsed / count)
+    // Absorb float32 rounding at multiples of 60 Hz without losing
+    // elapsed time at 2× speed or when a phone misses a refresh.
+    const ticks = Math.max(1, Math.ceil(elapsed * 60 - 0.01))
+    const reset = elapsed < 0 || ticks > this.slots
+    const count = reset ? 1 + 16 : ticks
+    const dt = reset ? 1 / 60 : elapsed / count
     for (let i = 0; i < count; i++) {
       const base = (i * this.stride) / 4
       this.data[base] = now - (count - 1 - i) * dt
       this.data[base + 1] = reset && i === 0 ? 0 : dt
       this.data[base + 2] = reset ? 0 : frame[35]
+      this.data[base + 3] = columnStep(i, i === count - 1, reset, dt)
     }
     return count
+  }
+
+  advancesColumn(index: number) {
+    return this.data[(index * this.stride) / 4 + 3] >= 0
   }
 }

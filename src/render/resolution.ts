@@ -22,7 +22,7 @@ export function dimensions(
 
 // One observation every half second. Reduce work after sustained misses.
 // A longer recovery window keeps the renderer from reallocating targets
-// on every dip or attempting to upscale on devices capped at 30 Hz.
+// on every dip. The target follows the measured display cadence.
 export class AutoScale {
   private pressure = 0
   private floor: number
@@ -32,9 +32,10 @@ export class AutoScale {
     this.floor = compact ? 0.52 : 0.68
     this.threshold = compact ? 48 : 56
   }
-  observe(fps: number) {
-    if (fps < this.threshold) this.pressure = Math.min(0, this.pressure) - 1
-    else if (fps >= 58) this.pressure = Math.max(0, this.pressure) + 1
+  observe(fps: number, target = 60) {
+    const relative = (fps * 60) / target
+    if (relative < this.threshold) this.pressure = Math.min(0, this.pressure) - 1
+    else if (relative >= 58) this.pressure = Math.max(0, this.pressure) + 1
     else this.pressure = 0
     const old = this.level
     if (this.pressure <= -2) this.level = Math.max(this.floor, this.level - 0.125)

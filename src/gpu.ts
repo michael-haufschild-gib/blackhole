@@ -229,7 +229,7 @@ export async function createGPU(
   )
   const noise = vapor.createView()
   const [corona, [flares, scene, integrate, evolve, down, up, finish, mip, composite, model]] = await Promise.all([
-    createCorona(gpu, repeat, noise, fields, compact),
+    createCorona(gpu, repeat, noise, fields, clock, clocks, compact),
     pipelines,
   ])
   const stepGroups = fields.map((source) =>
@@ -395,6 +395,7 @@ export async function createGPU(
 
   return {
     name: 'WebGPU',
+    submitted: () => gpu.queue.onSubmittedWorkDone(),
     resize(w, h, quality?: string) {
       targets.forEach((t) => t.destroy())
       chain.length = targets.length = 0
@@ -445,9 +446,10 @@ export async function createGPU(
         for (let i = 0; i < steps; i++) {
           pass(encoder, fields[1 - current], evolve, stepGroups[current][i])
           current = 1 - current
+          corona.advance(encoder, current, i)
         }
       }
-      const air = corona.advance(encoder, current, clock, steps)
+      const air = corona.current
       pass(encoder, volume, integrate, volumeGroups[current][air])
       if (shipData) prepareHull(data[34])
       const crop = shipData ? drawShip(encoder, shipData) : undefined

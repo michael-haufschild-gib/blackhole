@@ -4,15 +4,17 @@ import coronaSource from '../corona.wgsl?raw'
 export const coronaSize = [512, 144, 24] as const
 const compactSize = [256, 80, 24] as const
 
-export const layerSize = (compact: boolean) => compact ? compactSize : coronaSize
+export const layerSize = (compact: boolean) => (compact ? compactSize : coronaSize)
 
-// The 3D state advances once after all planar substeps. Its two textures
-// therefore swap independently of the vertically averaged disk.
+// Reuse each batch's last disk uniform. Both states now see the same
+// time, including on frames with several vertical transport updates.
 export async function createCorona(
   gpu: GPUDevice,
   repeat: GPUSampler,
   noise: GPUTextureView,
   fields: GPUTextureView[],
+  clock: FluidClock,
+  buffer: GPUBuffer,
   compact = false,
 ) {
   const size = layerSize(compact)
@@ -30,38 +32,39 @@ export async function createCorona(
     }),
   )
   const views = textures.map((t) => t.createView())
-  const time = new Float32Array(4)
-  const buffer = gpu.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const groups = fields.map((disk) =>
     views.map((prior, i) =>
-      gpu.createBindGroup({
-        layout: pipeline.getBindGroupLayout(0),
-        entries: [
-          { binding: 0, resource: { buffer } },
-          { binding: 1, resource: prior },
-          { binding: 2, resource: views[1 - i] },
-          { binding: 3, resource: disk },
-          { binding: 4, resource: repeat },
-          { binding: 5, resource: noise },
-        ],
-      }),
+      Array.from({ length: clock.slots }, (_, slot) =>
+        gpu.createBindGroup({
+          layout: pipeline.getBindGroupLayout(0),
+          entries: [
+            { binding: 0, resource: { buffer, offset: slot * clock.stride, size: 16 } },
+            { binding: 1, resource: prior },
+            { binding: 2, resource: views[1 - i] },
+            { binding: 3, resource: disk },
+            { binding: 4, resource: repeat },
+            { binding: 5, resource: noise },
+          ],
+        }),
+      ),
     ),
   )
   let current = 0
-  function advance(encoder: GPUCommandEncoder, disk: number, clock: FluidClock, steps: number) {
-    if (!steps) return current
-    const last = ((steps - 1) * clock.stride) / 4
-    time[0] = clock.data[last]
-    // Seed directly from the warmed disk on startup or a clock reset.
-    time[1] = steps === clock.slots ? 0 : steps * clock.data[last + 1]
-    gpu.queue.writeBuffer(buffer, 0, time)
+  function advance(encoder: GPUCommandEncoder, disk: number, slot: number) {
+    if (!clock.advancesColumn(slot)) return
     const pass = encoder.beginComputePass()
     pass.setPipeline(pipeline)
-    pass.setBindGroup(0, groups[disk][current])
+    pass.setBindGroup(0, groups[disk][current][slot])
     pass.dispatchWorkgroups(size[0] / 8, size[1] / 4, size[2] / 4)
     pass.end()
     current = 1 - current
-    return current
   }
-  return { textures, views, advance }
+  return {
+    textures,
+    views,
+    advance,
+    get current() {
+      return current
+    },
+  }
 }
