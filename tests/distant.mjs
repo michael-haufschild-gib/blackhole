@@ -20,6 +20,11 @@ async function distant(compact) {
   const { device, disk } = targets
   const { checkAtlas } = await import('/tests/optics/atlas.mjs')
   await checkAtlas(device, assets.atlas)
+  if (!!gpu.canTrace === compact) throw Error('Unexpected Kerr tracing tier')
+  if (!compact) {
+    const { checkKerr } = await import('/tests/optics/kerr.mjs')
+    await checkKerr(device)
+  }
   const { width: w, height: h } = disk
   const bytesPerRow = Math.ceil(w * 8 / 256) * 256
   const buffer = device.createBuffer({

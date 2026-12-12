@@ -3,17 +3,19 @@
 export function watchFrames() {
   let trace = []
   window.startTrace = () => (trace = [])
-  let position
+  let cameraState
   let pending = 0
   function camera(data) {
-    if (!(data instanceof Float32Array) || data.length !== 36) return
+    if (!(data instanceof Float32Array) || data.length < 40) return
     const canvas = document.getElementById('space')
     if (data[15] !== canvas.height || data[7] !== Math.fround(canvas.width / canvas.height)) return
-    position = [data[0], data[1], data[2]]
+    cameraState = {
+      position: [data[0], data[1], data[2]], height: data[15], spin: data[38], tracing: data[39],
+    }
   }
   function frame(completed) {
     const start = performance.now()
-    const entry = { start, pending: ++pending, position }
+    const entry = { start, pending: ++pending, ...cameraState }
     trace.push(entry)
     entry.fence = completed.then(() => {
       entry.latency = performance.now() - start
@@ -30,7 +32,7 @@ export function watchFrames() {
     }
     proto.submit = function (commands) {
       submit.call(this, commands)
-      if (position) frame(this.onSubmittedWorkDone())
+      if (cameraState) frame(this.onSubmittedWorkDone())
     }
   }
   if (!window.WebGL2RenderingContext) return
@@ -62,7 +64,7 @@ export function watchFrames() {
   }
   proto.drawArrays = function (...args) {
     drawArrays.apply(this, args)
-    if (!target && position) frame(complete(this))
+    if (!target && cameraState) frame(complete(this))
   }
 }
 
@@ -96,6 +98,7 @@ export async function sample(duration) {
     submits: trace.length, fps: rate(trace.length), turn: +turn.toFixed(4),
     gap95: q(gaps, 0.95), gap99: q(gaps, 0.99),
     queue95: q(trace.map(t => t.pending), 0.95),
+    tracing: trace.filter(t => t.tracing > 0).length,
     latency95: q(trace.map(t => t.latency), 0.95),
     over20: gaps.filter(t => t > 20).length,
     over50: gaps.filter(t => t > 50.5).length,

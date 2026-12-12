@@ -230,7 +230,7 @@ dialog h3 {
 #quality button { font-size: 13px; }
 #sliders label {
   display: grid;
-  grid-template-columns: 96px 1fr 43px;
+  grid-template-columns: 104px 1fr 43px;
   gap: 12px;
   align-items: center;
 }

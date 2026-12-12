@@ -1,5 +1,6 @@
 import type { Assets, Renderer } from './renderer.ts'
 import { FluidClock, gridSize, volumeSize, strandCount, strandVertices, knotsPerStrand } from './render/flow.ts'
+import { Lens, DEFAULT_SPIN } from './render/lens.ts'
 import { LUT_SIZE } from './geodesics.ts'
 import { vs as quad, present, type Shader } from './quad.wgsl?glsl'
 import { fs as space, volumePass } from './space.wgsl?glsl'
@@ -59,7 +60,8 @@ export async function createGL(canvas: HTMLCanvasElement, assets: Assets): Promi
     gl.bufferData(gl.UNIFORM_BUFFER, size, gl.DYNAMIC_DRAW)
     return ubo
   }
-  const frameBuffer = uniform(144)
+  const lens = new Lens()
+  const frameBuffer = uniform(lens.byteLength)
   const clock = new FluidClock(gl.getParameter(gl.UNIFORM_BUFFER_OFFSET_ALIGNMENT))
   const clocks = uniform(clock.data.byteLength)
   const shipBuffer = uniform(144)
@@ -180,7 +182,7 @@ export async function createGL(canvas: HTMLCanvasElement, assets: Assets): Promi
   return {
     name: 'WebGL 2',
     resize,
-    draw(frame, craft) {
+    draw(frame, craft, spin = DEFAULT_SPIN) {
       bind(6, vapor, gl.TEXTURE_3D)
       const steps = clock.update(frame)
       if (steps) {
@@ -194,7 +196,7 @@ export async function createGL(canvas: HTMLCanvasElement, assets: Assets): Promi
         }
       }
       gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, frameBuffer)
-      gl.bufferSubData(gl.UNIFORM_BUFFER, 0, frame)
+      gl.bufferSubData(gl.UNIFORM_BUFFER, 0, lens.uniforms(frame, spin, 0))
       bind(7, fields[current].color)
       bind(5, plasma)
       gl.useProgram(integrate)

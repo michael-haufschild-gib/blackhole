@@ -8,6 +8,8 @@ struct Frame {
   drivesA: vec4f,
   drivesB: vec4f,
   optics: vec4f,  // ship visible, flyby, ship size, surge
+  spin: vec4f,    // angular radius, signed csc(theta), a/M, traced fraction
+  cone: array<vec4f,33>,
 }
 @group(0) @binding(0) var<uniform> f: Frame;
 @group(0) @binding(1) var paths: texture_2d<f32>;
@@ -114,52 +116,138 @@ fn coverage(impact:f32,y:f32,node:f32) -> f32 {
   return VolumeSample(mix(empty,gasPath.disk,volume),mix(empty,gasPath.nearGas,volume));
 }
 
-@fragment fn fs(@location(0) uv: vec2f) -> @location(0) vec4f {
+// Display coordinates to observer sky. Both lens paths use the same
+// critical curve, even during a quality change.
+fn sight(uv:vec2f) -> vec3f {
   let screen = vec2f(uv.x*2.0-1.0,1.0-uv.y*2.0)*vec2f(f.right.w,1.0);
-  let ray = normalize(f.front.xyz + (screen.x*f.right.xyz+screen.y*f.up.xyz)*f.up.w);
+  return normalize(f.front.xyz + (screen.x*f.right.xyz+screen.y*f.up.xyz)*f.up.w);
+}
+
+fn deflection(side:f32,angle:f32) -> f32 {
+  if (f.spin.z==0.0) { return angle; }
+  let coord = clamp(64.0+64.0*side*f.spin.y,0.0,128.0);
+  let n = min(127u,u32(coord));
+  let a = f.cone[n>>2u][n&3u];
+  let b = f.cone[(n+1u)>>2u][(n+1u)&3u];
+  let offset = mix(a,b,coord-f32(n));
+  let center = f.spin.x-offset;
+  let weight = smoothstep(0.0,center,angle)*(1.0-smoothstep(center,min(PI,center+4.7*f.spin.x),angle));
+  return angle+offset*weight/(1.0+1.15*max(0.0,angle-center)/f.spin.x);
+}
+
+struct LightPath {
+  sky:vec3f,
+  L:f32,
+  // Equatorial point x,z, inverse radius and unwrapped angular distance.
+  hit:array<vec4f,3>,
+  velocity:array<vec3f,3>,
+}
+
+struct AtlasArc {
+  e: f32,
+  inward: bool,
+  capture: bool,
+  observer: f32,
+  toSky: f32,
+}
+
+fn arc(angle:f32,invR:f32,e:f32) -> AtlasArc {
+  let inward = angle<0.5*PI;
+  let capture = inward && e*BC>=1.0;
+  let observer = path(vec2f(1023.0*min(angle,PI-angle)/(PI*0.5),768.0+508.0*invR))/(1.0+e);
+  let sweep = 2.0*turn(min(e,1.0/BC));
+  return AtlasArc(e,inward,capture,observer,select(observer,sweep-observer,inward));
+}
+
+// The background sees the full deflection. The first crossing on the
+// incoming side lies inside the foreground gas, before the ray bends
+// around the hole. Its microstructure must move with that same column.
+fn atlasRay(radial:vec3f,tangent:vec3f,e:f32,raw:f32,angle:f32,invR:f32,node:f32) -> LightPath {
+  let far = arc(angle,invR,e);
+  var first = far;
+  if (node<2.42 && angle!=raw) {
+    let local = mix(raw,angle,smoothstep(1.16,2.42,node));
+    first = arc(local,invR,invR*sqrt(1.0-invR)/max(0.000001,sin(local)));
+  }
+  var beam:LightPath;
+  if (!far.capture) {beam.sky = cos(far.toSky)*radial+sin(far.toSky)*tangent;}
+  let axis = (cos(node)*radial+sin(node)*tangent).xz;
+  beam.L = (radial.z*tangent.x-radial.x*tangent.z)/e;
+  // Reflect the outgoing segment through the apsis before querying the
+  // incoming branch. Nodes are pi apart in the orbital plane.
+  var ray = first;
+  for (var i=0;i<3;i++) {
+    let phi = node+f32(i)*PI;
+    let before = ray.observer+phi;
+    let distance = select(min(before,ray.toSky-phi),before,ray.capture);
+    let dist = select(ray.observer-phi,distance,ray.inward);
+    let pos = dist*(1.0+ray.e);
+    let ir = path(vec2f(1023.0*ray.e/(1.0+ray.e),clamp(pos*191.75,0.0,767.0)));
+    let direction = select(axis,-axis,i==1);
+    let point = direction/max(0.025,ir);
+    beam.hit[i] = vec4f(point,select(0.0,ir,pos>0.0 && pos<4.0),phi);
+    let orbital = ir/ray.e;
+    let outbound = !ray.capture && (before>ray.toSky-phi || !ray.inward);
+    let vr = select(-1.0,1.0,outbound)*sqrt(max(0.0,1.0-orbital*orbital*(1.0-ir)));
+    beam.velocity[i] = vr*vec3f(direction.x,0.0,direction.y)
+                     + orbital*(cos(phi)*tangent-sin(phi)*radial);
+    ray = far;
+  }
+  return beam;
+}
+
+fn incomingGas(uv:vec2f) -> vec4f {
+  let edge = 0.5/vec2f(textureDimensions(fog));
+  return textureSampleLevel(fog,linearRepeat,clamp(uv,edge,vec2f(1.0)-edge),0.0);
+}
+
+fn resolvedSurface(radial:vec3f,invR:f32) -> f32 {
+  return smoothstep(0.098,0.30,abs(radial.y))*(1.0-smoothstep(0.055,0.118,invR));
+}
+
+// The foreground integral terminates at half a percent transmission.
+// Beyond that point only a resolved surface can add visible structure.
+// Leave all derivative calculations outside the visibility branch.
+fn needsPath(veil:vec4f) -> bool {
+  let invR = inverseSqrt(dot(f.eye.xyz,f.eye.xyz));
+  return veil.a>0.005 || resolvedSurface(f.eye.xyz*invR,invR)>0.0;
+}
+
+fn scene(veil:vec4f,ray:vec3f,traced:bool,integrated:LightPath,activePath:bool) -> vec4f {
   let px = 2.0*f.up.w/f.front.w;
   let obs = f.eye.xyz;
   let invR = inverseSqrt(dot(obs,obs));
   let radial = obs*invR;
-  let dr = dot(ray,radial);
-  let parallel = ray-dr*radial;
-  let st = max(0.000001,length(parallel));
-  let tangent = parallel/st;
-  let e = invR*sqrt(1.0-invR)/st;
-  let inward = dr < 0.0;
-  let capture = inward && e*BC >= 1.0;
+  let rawDr = dot(ray,radial);
+  let parallel = ray-rawDr*radial;
+  let tangent = parallel/max(0.000001,length(parallel));
+  let sideAngle = radial.z*tangent.x-radial.x*tangent.z;
+  let raw = atan2(length(parallel),-rawDr);
+  let angle = deflection(sideAngle,raw);
+  let dr = -cos(angle);
+  let e = invR*sqrt(1.0-invR)/max(0.000001,sin(angle));
+  let inward = dr<0.0;
   let impact = 1.0/e;
-
-  let observer = path(vec2f(1023.0*atan2(st,abs(dr))/(PI*0.5),768.0+508.0*invR))/(1.0+e);
-  let sweep = 2.0 * turn(min(e,1.0/BC));
-  let toSky = select(observer,sweep-observer,inward);
-  let skyRay = cos(toSky)*radial+sin(toSky)*tangent;
-  let dx = dpdx(skyRay);
-  let dy = dpdy(skyRay);
-
-  // Disk-plane nodes are pi apart in the orbital plane. Reflect the outgoing
-  // segment through the apsis before querying the incoming-branch atlas.
   let side = select(-1.0,1.0,radial.y>=0.0);
   let node = atan2(max(0.000001,abs(radial.y)), -tangent.y*side);
-  let axis = (cos(node)*radial+sin(node)*tangent).xz;
-  let angularMomentum = (radial.z*tangent.x-radial.x*tangent.z)*impact;
-  let volume = coverage(impact,radial.y,node);
-  let inset = 0.5/vec2f(textureDimensions(fog));
-  let veil = textureSampleLevel(fog,linearRepeat,clamp(uv,inset,vec2f(1.0)-inset),0.0);
+  var beam = integrated;
+  if (!traced && activePath) {beam=atlasRay(radial,tangent,e,raw,angle,invR,node);}
+  let capture = dot(beam.sky,beam.sky)<0.5;
+  let skyRay = select(beam.sky,radial,capture);
+  let dx = dpdx(skyRay);
+  let dy = dpdy(skyRay);
+  let angularMomentum = beam.L;
+  let incoming = length(parallel)/(invR*sqrt(1.0-invR));
+  let volume = coverage(incoming,radial.y,node);
   var radiance = veil.rgb;
   var transmittance = veil.a;
   var direct = veil.a;
-  let resolved = smoothstep(0.098,0.30,abs(radial.y))*(1.0-smoothstep(0.055,0.118,invR));
+  let resolved = resolvedSurface(radial,invR);
   for (var i=0; i<3; i++) {
-    let phi = node+f32(i)*PI;
-    let before = observer+phi;
-    let angle = select(min(before,toSky-phi),before,capture);
-    let dist = select(observer-phi,angle,inward);
-    let pos = dist*(1.0+e);
-    let ir = path(vec2f(1023.0*e/(1.0+e),clamp(pos*191.75,0.0,767.0)));
+    let phi = beam.hit[i].w;
+    let ir = beam.hit[i].z;
     let r = 1.0/max(0.025,ir);
-    let direction = select(axis,-axis,i==1);
-    let point = r*direction;
+    let point = beam.hit[i].xy;
     let fx = dpdx(point);
     let fy = dpdy(point);
     let spread = max(length(fx),length(fy));
@@ -171,7 +259,7 @@ fn coverage(impact:f32,y:f32,node:f32) -> f32 {
     // blended transmission would expose sky between two opaque estimates.
     // The remaining nodes are genuinely behind the intervening column.
     let remaining = mix(transmittance, min(transmittance, 1.0-volume), front);
-    let visible = pos>0.0 && pos<4.0 && r>2.32 && r<15.5;
+    let visible = r>2.32 && r<15.5;
     // Optically thick crossings carry a resolved surface as well as the
     // broader atmosphere. Keep the latter alone right on the plane, where
     // the equatorial node no longer represents a single dominant layer.
@@ -183,16 +271,11 @@ fn coverage(impact:f32,y:f32,node:f32) -> f32 {
     }
     if (visible && (remaining>0.001 || fine>0.001)) {
       let shift = sqrt(max(0.0,1.0-1.5*ir)) / (1.0+angularMomentum*ir*sqrt(0.5*ir));
-      let beam = clamp(pow(shift,1.53),0.48,1.83);
-      let beaming = mix(clamp(1.0-0.105*angularMomentum,0.53,1.58),beam,smoothstep(1.55,2.95,phi));
+      let boost = clamp(pow(shift,1.53),0.48,1.83);
+      let beaming = mix(clamp(1.0-0.105*angularMomentum,0.53,1.58),boost,smoothstep(1.55,2.95,phi));
       let narrow = min(length(fx),length(fy));
       let footprint = sqrt(spread*max(narrow,0.51*spread));
-      let orbital = impact*ir;
-      let outbound = !capture && (before>toSky-phi || !inward);
-      let vr = select(-1.0,1.0,outbound)*sqrt(max(0.0,1.0-orbital*orbital*(1.0-ir)));
-      let v = vr*vec3f(direction.x,0.0,direction.y)
-            + orbital*(cos(phi)*tangent-sin(phi)*radial);
-      let disk = photosphere(point,r,footprint,angularMomentum,v);
+      let disk = photosphere(point,r,footprint,angularMomentum,beam.velocity[i]);
       let unresolved = (1.0-smoothstep(0.11,0.225,abs(impact-BC)))
                      *smoothstep(PI-0.88,PI-0.36,phi);
       let attenuate = mix(1.0,0.58,smoothstep(PI-0.055,PI+0.055,phi));
@@ -220,4 +303,10 @@ fn coverage(impact:f32,y:f32,node:f32) -> f32 {
   }
   // Reserve scene alpha for resolved ship coverage in the lens pass.
   return vec4f(min(radiance,vec3f(22.0,20.8,19.7)),0.0);
+}
+
+@fragment fn fs(@location(0) uv:vec2f) -> @location(0) vec4f {
+  var empty:LightPath;
+  let veil = incomingGas(uv);
+  return scene(veil,sight(uv),false,empty,needsPath(veil));
 }

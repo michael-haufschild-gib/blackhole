@@ -87,6 +87,12 @@ export async function testHandheld(browser, baseURL) {
     await page.locator('button[data-camera=Wide]').tap()
     assert.equal(await page.locator('#camera').getAttribute('aria-label'), 'Wide cam')
     await page.locator('#settings-button').tap()
+    const wraps = await page.locator('#sliders label').evaluateAll(labels => labels.filter(label => {
+      const range = new Range()
+      range.selectNodeContents(label.firstChild)
+      return range.getClientRects().length > 1
+    }).map(label => label.firstChild.textContent))
+    assert.deepEqual(wraps, [], 'Wrapped setting labels')
     await page.locator('#reset-settings').scrollIntoViewIfNeeded()
     await page.locator('#settings header button').tap()
     await page.locator('#help').tap()

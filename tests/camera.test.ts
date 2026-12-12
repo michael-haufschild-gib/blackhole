@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { Flight } from '../src/flight.ts'
+import { Lens } from '../src/render/lens.ts'
 
 const idle = { thrust: 0, strafe: 0, rise: 0, boost: false, yaw: 0, pitch: 0 }
 const look = [1, 1, 1, 1]
@@ -51,6 +52,45 @@ test('opening drift keeps the shadow recognizable on both narrow and wide displa
   }
 })
 
+// Project both halves of the actual critical curve. Testing a cone
+// centered on the origin misses the spin-induced shift toward the edge.
+function projectedBounds(f: Flight, aspect: number, spin: number) {
+  const { frame } = f.frame(aspect, 900, look)
+  const lens = new Lens().uniforms(frame, spin, 0)
+  const c = frame[2] / f.radius
+  const s = frame[1] / f.radius
+  const positions = []
+  for (let k = 0; k <= 128; k++) {
+    const angle = lens[36] - lens[40 + k]
+    const x = k / 64 - 1
+    for (const sign of [-1, 1]) {
+      const y = Math.sqrt(1 - x * x) * sign
+      function axis(i: number) {
+        const inward = -frame[i + 1] * s - frame[i + 2] * c
+        const tangent = x * frame[i] + y * (frame[i + 1] * c - frame[i + 2] * s)
+        return Math.cos(angle) * inward + Math.sin(angle) * tangent
+      }
+      positions.push(axis(4) / (2 * axis(12) * frame[11] * aspect))
+    }
+  }
+  return [Math.min(...positions), Math.max(...positions)]
+}
+
+test('the whole Kerr shadow fits from a portrait phone to an ultrawide display', () => {
+  const f = new Flight()
+  for (const spin of [0, 0.6, 0.999]) {
+    for (const time of [0, 12, 27]) {
+      f.time = time
+      for (const aspect of [0.42, 0.46, 0.68, 0.79, 0.92, 1, 1.2, 1.42, 1.6, 2.3]) {
+        const [left, right] = projectedBounds(f, aspect, spin)
+        const at = 'spin=' + spin + ', aspect=' + aspect + ', t=' + time
+        assert.ok(left > -0.49 && right < 0.49, 'clipped Kerr limb ' + [left, right] + ' at ' + at)
+        assert.ok((right - left) * Math.max(1, aspect) > 0.46, 'lost apparent scale at ' + at)
+      }
+    }
+  }
+})
+
 test('zoom out never grows the shadow on the way to 72 Rs', () => {
   for (const time of [0, 12, 27]) {
     for (const aspect of [0.42, 0.72, 0.938, 1.6]) {
@@ -83,7 +123,7 @@ function visible(frame: Float32Array, radius: number) {
 }
 
 test('forward thrust from the opening shot grazes the limb in Free flight', () => {
-  for (const aspect of [0.46, 0.68, 0.72, 0.93, 1.12, 1.6, 2.0]) {
+  for (const aspect of [0.46, 0.68, 0.72, 0.93, 1.1, 1.12, 1.6, 2.0]) {
     for (const time of [0, 27]) {
       const f = new Flight()
       f.time = time

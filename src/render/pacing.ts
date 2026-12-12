@@ -2,6 +2,7 @@
 // animation callback always renders the latest pilot input, even after a
 // miss. A backlog would show stale camera angles while the HUD reads 60.
 export class FramePacer {
+  headroom = false
   private pending = 0
   private previous = 0
   private submitted = 0
@@ -61,6 +62,7 @@ export class FramePacer {
     const hz = (1000 * this.callbacks) / milliseconds
     this.fastDisplay(hz > 78 && this.short > this.callbacks * 0.8)
     const saving = this.capped > 0.84 * this.callbacks && this.idle > 0.8 * this.callbacks
+    this.headroom = !this.halfRate && this.blocked === 0 && this.idle > this.callbacks * 0.9
     const target = this.halfRate ? Math.min(60, hz * 0.5) : saving ? 30 : 60
     this.callbacks = this.capped = this.short = this.idle = this.blocked = 0
     return target

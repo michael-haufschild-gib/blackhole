@@ -73,8 +73,9 @@ function run(engine: Renderer) {
     start = 0,
     count = 0,
     fps = 0
-  const adaptive = new AutoScale(compact)
+  const adaptive = new AutoScale(compact, engine.canTrace)
   const pacing = new FramePacer()
+  let traceWeight = 0
   let dirty = true,
     first = true
   let currentScale = ''
@@ -96,8 +97,13 @@ function run(engine: Renderer) {
 
   function size() {
     const dpr = window.devicePixelRatio
-    const [width,height] = dimensions(
-      canvas.clientWidth, canvas.clientHeight, dpr, hud.quality, compact, adaptive.level,
+    const [width, height] = dimensions(
+      canvas.clientWidth,
+      canvas.clientHeight,
+      dpr,
+      hud.quality,
+      compact,
+      adaptive.level,
     )
     if (
       first ||
@@ -116,13 +122,13 @@ function run(engine: Renderer) {
     if (now - start < 500) return
     fps = Math.round((count * 1000) / (now - start))
     const target = pacing.target(now - start)
-    if (!hud.paused && hud.quality === 'Auto' && adaptive.observe(fps, target)) dirty = true
+    if (!hud.paused && hud.quality === 'Auto' && adaptive.observe(fps, target, pacing.headroom)) dirty = true
     count = 0
     start = now
-    hud.update(engine.name, hud.paused ? 0 : fps)
+    hud.update(engine.name, hud.paused ? 0 : fps, traceWeight > 0)
   }
   function present() {
-    if (first || dirty || count % 6 === 0) hud.update(engine.name, hud.paused ? 0 : fps)
+    if (first || dirty || count % 6 === 0) hud.update(engine.name, hud.paused ? 0 : fps, traceWeight > 0)
     if (first) {
       first = false
       boot.classList.add('done')
@@ -150,7 +156,8 @@ function run(engine: Renderer) {
     flight.update(dt, movement)
     sound.update(flight.throttle, flight.boost, Math.min(1, 3 / flight.radius), flight.surf, flight.surge)
     const { frame, ship } = flight.frame(canvas.width / canvas.height, canvas.height, hud.look)
-    engine.draw(frame, ship)
+    traceWeight = adaptive.lens(hud.quality, elapsed, hud.spin)
+    engine.draw(frame, ship, hud.spin, traceWeight)
     pacing.track(engine.submitted?.())
     present()
   }

@@ -382,7 +382,9 @@ export class Flight {
     // On approach widen the manual lens so some escaping rays stay
     // in the corners. Leave heading entirely under the pilot's control.
     const approach = smooth(clamp((5.72 - this.radius) / 3.6, 0, 1))
-    const manual = (0.359 + 0.15 * range + 0.49 * approach + 0.085 * this.boost) * portrait
+    const clearance = 1 + 0.41 * smooth(clamp((1.46 - aspect) / 0.34, 0, 1))
+    const aperture = ease(portrait, Math.max(portrait, clearance), approach)
+    const manual = (0.359 + 0.15 * range + 0.49 * approach + 0.085 * this.boost) * aperture
     const lens =
       (0.144 + (0.069 + 0.031 * pull) * orbit * (1 - distant) + 0.267 * range ** 1.78 + 0.04 * this.boost) *
       Math.max(1, ease(0.675, 0.792, orbit) / aspect)
@@ -393,7 +395,9 @@ export class Flight {
     const roll = this.roll + this.bankOffset
     let axes = basis(this.yaw, this.pitch, roll)
     if (mount > 0 && (this.camera === 'Chase' || this.camera === 'Pilot')) {
-      const offset = ease(0.046 - 0.007 * pull, 0.027, narrow)
+      // Leave room for the shadow's retrograde side in portrait. The
+      // mount stays fixed when a slider or Auto changes the optics.
+      const offset = ease(0.046 - 0.007 * pull, -0.023, narrow)
       const pan = (offset * (1 - distant) * (1 - smooth(near)) + limb) * mount
       const lift = ease(ease(-0.048, -0.073, narrow), -0.032, distant) * mount + pan * sin(roll)
       axes = offsetBasis(this.yaw, this.pitch, pan * cos(roll), lift, roll)

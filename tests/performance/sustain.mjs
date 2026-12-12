@@ -63,6 +63,7 @@ async function leg(page, cycle, name, key, size, direction) {
   if (release) await release()
   console.log(JSON.stringify({ cycle, name, ...result }))
   assert.ok(result.submits > 0 && result.queue95 > 0, 'No rendered frames recorded in ' + name)
+  if (phone || gl) assert.equal(result.tracing, 0, 'Unexpected Kerr tracing in ' + name)
   if (await page.locator('html[data-renderer=WebGPU]').count()) {
     assert.ok(result.queue95 <= 2, 'Excess GPU submissions waiting in ' + name)
   }

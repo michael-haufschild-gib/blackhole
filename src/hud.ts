@@ -22,6 +22,7 @@ import {
   X,
   type IconNode,
 } from 'lucide'
+import { DEFAULT_SPIN } from './render/lens.ts'
 import { DEFAULT_DOPPLER, type Camera, type Flight, type Mode } from './flight.ts'
 
 type Quality = 'Auto' | 'Performance' | 'High' | 'Ultra'
@@ -59,14 +60,24 @@ const sliders = [
   ['Disk light', 0, 3, 0.05],
   ['Stars', 0, 3, 0.05],
   ['Doppler color', 0, 1, 0.05],
+  ['Black hole spin', 0, 0.999, 0.001],
 ] as const
+
+function sliderValue(label: string, n: number) {
+  if (label === 'Time scale') return n.toFixed(1) + '×'
+  if (label === 'Black hole spin') return n.toFixed(3)
+  return Math.round(n * 100) + '%'
+}
 
 export class Hud {
   paused = false
   hidden = false
   quality: Quality = 'Auto'
   rate = 1
-  look = [1, 1, 1, 1, DEFAULT_DOPPLER]
+  look = [1, 1, 1, 1, DEFAULT_DOPPLER, DEFAULT_SPIN]
+  get spin() {
+    return this.look[5]
+  }
   onInterrupt?: () => void
 
   private sound = false
@@ -174,7 +185,7 @@ export class Hud {
         if (index === 0) this.rate = n
         else this.look[index - 1] = n
         slider.style.setProperty('--position', ((n - min) / (max - min)) * 100 + '%')
-        value.textContent = index === 0 ? n.toFixed(1) + '×' : Math.round(n * 100) + '%'
+        value.textContent = sliderValue(label, n)
         slider.setAttribute('aria-valuetext', value.textContent)
       }
       slider.oninput = change
@@ -321,11 +332,14 @@ export class Hud {
     }, 2400)
   }
 
-  update(backend: string, fps: number) {
+  update(backend: string, fps: number, tracing: boolean) {
     const { speed, radius, mode } = this.flight
     write(byId('speed'), speed.toFixed(2))
     write(byId('radius'), radius.toFixed(1))
-    if (this.settings.open) write(byId('renderer'), backend + '  ·  ' + Math.round(fps) + ' FPS')
+    if (this.settings.open) {
+      const optics = this.spin === 0 ? 'Zero spin' : tracing ? 'Kerr rays' : 'Kerr shadow'
+      write(byId('renderer'), backend + '  ·  ' + optics + '  ·  ' + Math.round(fps) + ' FPS')
+    }
     if (
       document.body.dataset.mode !== mode ||
       byId('camera').getAttribute('aria-label') !== this.cameraLabel

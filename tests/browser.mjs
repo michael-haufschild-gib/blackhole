@@ -1,5 +1,6 @@
 // Uses local Chrome via playwright-core. Run with npm run test:browser.
 import { testHandheld } from './handheld.mjs'
+import { testAdaptiveLens } from './performance/lens.mjs'
 import { createServer } from 'vite'
 import { chromium } from 'playwright-core'
 import { mkdir } from 'node:fs/promises'
@@ -100,13 +101,20 @@ try {
   await page.locator('#quality button').last().click()
   await page.locator('#renderer').filter({ hasText: 'WebGPU' }).waitFor()
   const doppler = page.getByRole('slider', { name: 'Doppler color' })
+  const spin = page.getByRole('slider', { name: 'Black hole spin' })
+  assert.equal(await spin.inputValue(), '0.6')
   assert.equal(await doppler.inputValue(), '0.45')
   await shot('phone-settings')
+  await spin.press('Home')
+  assert.equal(await spin.inputValue(), '0')
+  await spin.press('End')
+  assert.equal(await spin.inputValue(), '0.999')
   await doppler.press('Home')
   assert.equal(await doppler.inputValue(), '0')
   await doppler.press('End')
   assert.equal(await doppler.inputValue(), '1')
   await page.locator('#reset-settings').click()
+  assert.equal(await spin.inputValue(), '0.6')
   assert.equal(await doppler.inputValue(), '0.45')
   await page.keyboard.press('Escape')
   await page.setViewportSize({ width: 1024, height: 768 })
@@ -245,6 +253,7 @@ try {
   assert.deepEqual(errors, [])
   await page.close()
   await testHandheld(browser, baseURL)
+  await testAdaptiveLens(browser, baseURL)
 } finally {
   await browser?.close()
   await vite.close()

@@ -101,6 +101,10 @@ async function passage(compact) {
   const { sky } = await import('/tests/optics/sky.mjs')
   const { limb } = await import('/tests/optics/limb.mjs')
   const { checkProjection } = await import('/tests/optics/projection.mjs')
+  if (!compact) {
+    const { checkTransition } = await import('/tests/optics/kerr.mjs')
+    checkTransition(gpu, canvas)
+  }
   return {
     rows: results, cover, deck, layers, shifted: continuity(gpu, canvas), sheets: curtains(gpu, canvas),
     motion: flicker(gpu, canvas),

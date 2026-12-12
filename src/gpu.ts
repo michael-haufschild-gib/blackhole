@@ -1,4 +1,6 @@
 import type { Assets, Renderer } from './renderer.ts'
+import { Lens, DEFAULT_SPIN } from './render/lens.ts'
+import { tracer } from './render/tracer.ts'
 import { LUT_SIZE } from './geodesics.ts'
 import { FluidClock, gridSize, volumeSize, strandCount, strandVertices, knotsPerStrand } from './render/flow.ts'
 import { createCorona } from './render/corona.ts'
@@ -12,7 +14,6 @@ import fluidSource from './fluid.wgsl?raw'
 const hdr = 'rgba16float'
 const depthFormat = 'depth24plus'
 const shipSamples = 4
-
 
 // Use the 3D simulation for both the primary image and its lensed copies.
 // The WGSL source retains its analytic fallback for WebGL.
@@ -72,7 +73,8 @@ export async function createGPU(
   const screenFormat = navigator.gpu.getPreferredCanvasFormat()
   const quad = gpu.createShaderModule({ code: quadSource, label: 'Fullscreen triangle' })
   const ship = gpu.createShaderModule({ code: shipSource, label: 'Spacecraft' })
-  const space = gpu.createShaderModule({ code: withCorona(spaceSource), label: 'Geodesics' })
+  const common = withCorona(spaceSource)
+  const space = gpu.createShaderModule({ code: common, label: 'Geodesics' })
   const fluid = gpu.createShaderModule({ code: fluidSource, label: 'Disk advection' })
   const post = gpu.createShaderModule({ code: postSource, label: 'Lens' })
   const sampler = gpu.createSampler({ minFilter: 'linear', magFilter: 'linear' })
@@ -161,7 +163,8 @@ export async function createGPU(
   function buffer(size: number, usage: GPUBufferUsageFlags) {
     return gpu.createBuffer({ size, usage: usage | GPUBufferUsage.COPY_DST })
   }
-  const frame = buffer(144, GPUBufferUsage.UNIFORM)
+  const lens = new Lens()
+  const frame = buffer(lens.byteLength, GPUBufferUsage.UNIFORM)
   const motion = buffer(144, GPUBufferUsage.UNIFORM)
   const vertices = buffer(assets.mesh.vertices.byteLength, GPUBufferUsage.VERTEX)
   const indices = buffer(assets.mesh.indices.byteLength, GPUBufferUsage.INDEX)
@@ -384,6 +387,8 @@ export async function createGPU(
   gpu.queue.submit([init.finish()])
   const error = await gpu.popErrorScope()
   if (error) throw error
+  const traced = compact ? undefined : await tracer(gpu, quad, atmosphere, common, hdr)
+  let performanceMode = false
   const ctx = canvas.getContext('webgpu')!
   ctx.configure({ device: gpu, format: screenFormat, alphaMode: 'opaque' })
   void gpu.lost.then((info) => {
@@ -395,8 +400,10 @@ export async function createGPU(
 
   return {
     name: 'WebGPU',
+    canTrace: !!traced,
     submitted: () => gpu.queue.onSubmittedWorkDone(),
     resize(w, h, quality?: string) {
+      performanceMode = quality === 'Performance'
       targets.forEach((t) => t.destroy())
       chain.length = targets.length = 0
       function target(width: number, height: number, label?: string) {
@@ -437,8 +444,10 @@ export async function createGPU(
       }
       output = bind(finish, { buffer: frame }, full, prev, nearGas, sampler)
     },
-    draw(data, shipData) {
-      gpu.queue.writeBuffer(frame, 0, data)
+    draw(data, shipData, spin = DEFAULT_SPIN, weight = 1) {
+      const useTrace = traced && !performanceMode && weight > 0 && Math.abs(spin) >= 0.0001
+      const pipeline = useTrace ? traced : scene
+      gpu.queue.writeBuffer(frame, 0, lens.uniforms(data, spin, useTrace ? weight : 0))
       const encoder = gpu.createCommandEncoder()
       const steps = clock.update(data)
       if (steps) {
@@ -454,7 +463,7 @@ export async function createGPU(
       if (shipData) prepareHull(data[34])
       const crop = shipData ? drawShip(encoder, shipData) : undefined
       const instances = strandCount(data, compact)
-      pass(encoder, full, scene, sceneGroups[current][air], crop, flareGroups[current][air], instances)
+      pass(encoder, full, pipeline, sceneGroups[current][air], crop, flareGroups[current][air], instances)
       for (const [view, pipeline, group] of chain) pass(encoder, view, pipeline, group)
       pass(encoder, ctx.getCurrentTexture().createView(), finish, output)
       gpu.queue.submit([encoder.finish()])
