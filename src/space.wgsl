@@ -90,7 +90,8 @@ fn coverage(impact:f32,y:f32,node:f32) -> f32 {
 @fragment fn volumePass(@location(0) uv: vec2f) -> VolumeSample {
   let screen = vec2f(uv.x*2.0-1.0,1.0-uv.y*2.0)*vec2f(f.right.w,1.0);
   let ray = normalize(f.front.xyz + (screen.x*f.right.xyz+screen.y*f.up.xyz)*f.up.w);
-  let px = 2.0*f.up.w/f.front.w;
+  // Filter the near gas at the actual integral resolution.
+  let px = 2.0*f.up.w*abs(dpdy(uv.y));
   let obs = f.eye.xyz;
   let invR = inverseSqrt(dot(obs,obs));
   let radial = obs*invR;
@@ -145,6 +146,7 @@ fn coverage(impact:f32,y:f32,node:f32) -> f32 {
   var radiance = veil.rgb;
   var transmittance = veil.a;
   var direct = veil.a;
+  let resolved = smoothstep(0.098,0.30,abs(radial.y))*(1.0-smoothstep(0.055,0.118,invR));
   for (var i=0; i<3; i++) {
     let phi = node+f32(i)*PI;
     let before = observer+phi;
@@ -161,24 +163,40 @@ fn coverage(impact:f32,y:f32,node:f32) -> f32 {
     // The incoming integral accounts for all crossings on the near side.
     // Ease into the photosphere near the tangent, or over the poles.
     let front = 1.0-smoothstep(1.16,1.57,phi);
-    let weight = 1.0-volume*front;
-    if (pos>0.0 && pos<4.0 && r>2.32 && r<15.5 && transmittance>0.003 && weight>0.001) {
+    // The two estimates of a first crossing describe the same material.
+    // Add the uncovered fraction once. Multiplying by the partially
+    // blended transmission would expose sky between two opaque estimates.
+    // The remaining nodes are genuinely behind the intervening column.
+    let remaining = mix(transmittance, min(transmittance, 1.0-volume), front);
+    let visible = pos>0.0 && pos<4.0 && r>2.32 && r<15.5;
+    // Optically thick crossings carry a resolved surface as well as the
+    // broader atmosphere. Keep the latter alone right on the plane, where
+    // the equatorial node no longer represents a single dominant layer.
+    let near = 1.0-transmittance;
+    var fine = 0.0;
+    if (i==0 && visible && resolved>0.0) {
+      fine = front*resolved*smoothstep(0.18,0.92,bounds(r))*smoothstep(0.33,0.92,near)
+           * (0.27+0.64*smoothstep(0.005,0.02,spread/r));
+    }
+    if (visible && (remaining>0.001 || fine>0.001)) {
       let shift = sqrt(max(0.0,1.0-1.5*ir)) / (1.0+angularMomentum*ir*sqrt(0.5*ir));
-      let beaming = clamp(pow(shift,1.53),0.48,1.83);
+      let beam = clamp(pow(shift,1.53),0.48,1.83);
+      let beaming = mix(clamp(1.0-0.105*angularMomentum,0.53,1.58),beam,smoothstep(1.55,2.95,phi));
       let narrow = min(length(fx),length(fy));
       let footprint = sqrt(spread*max(narrow,0.51*spread));
-      let far = smoothstep(-0.25,0.6,-dot(radial.xz,direction));
       let orbital = impact*ir;
       let outbound = !capture && (before>toSky-phi || !inward);
       let vr = select(-1.0,1.0,outbound)*sqrt(max(0.0,1.0-orbital*orbital*(1.0-ir)));
       let v = vr*vec3f(direction.x,0.0,direction.y)
             + orbital*(cos(phi)*tangent-sin(phi)*radial);
-      let disk = photosphere(point,r,footprint,angularMomentum,far,v);
+      let disk = photosphere(point,r,footprint,angularMomentum,v);
       let unresolved = (1.0-smoothstep(0.11,0.225,abs(impact-BC)))
                      *smoothstep(PI-0.88,PI-0.36,phi);
       let attenuate = mix(1.0,0.58,smoothstep(PI-0.055,PI+0.055,phi));
-      radiance += transmittance*disk.rgb*beaming*weight*attenuate*(1.0-0.997*unresolved);
-      transmittance *= 1.0-disk.a*weight;
+      let lit = disk.rgb*beaming*attenuate*(1.0-0.997*unresolved);
+      radiance = mix(radiance,near*lit,fine*disk.a);
+      radiance += remaining*lit;
+      transmittance -= remaining*disk.a;
       if (phi<1.55) {direct=transmittance;}
     }
   }
@@ -189,9 +207,11 @@ fn coverage(impact:f32,y:f32,node:f32) -> f32 {
     radiance += transmittance*universe(skyRay,dx,dy)*mute;
   }
   if (inward) {
-    let width = max(0.006,px/(invR*sqrt(1.0-invR)));
+    let width = max(0.0028,abs(dr)*px/(invR*sqrt(1.0-invR)));
     let delta = abs(impact-BC);
-    let ring = (1.64*exp(-pow(delta/(0.69*width),2.0)) + 0.068*exp(-delta*15.0))*(1.0-clamp(0.302*angularMomentum,-0.9,0.9));
+    let d = delta/width;
+    let core = 1.97*exp(-1.98*d*d)+0.16*exp(-0.36*d*d);
+    let ring = (core+0.087*exp(-delta*20.0))*(1.0-clamp(0.27*angularMomentum,-0.83,0.83));
     // Approximate the unresolved higher images with inner disk light.
     radiance += spectral(vec3f(1.0,0.744,0.56),3.3,angularMomentum)*ring*f.look.z*direct;
   }

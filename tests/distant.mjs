@@ -10,8 +10,14 @@ async function distant(compact) {
   const canvas = document.createElement('canvas')
   canvas.width = compact ? 448 : 960
   canvas.height = compact ? 800 : 720
-  const gpu = await createGPU(canvas, await loadAssets(compact), () => { throw Error('WebGPU device lost') })
-  const { device, disk } = captureVolumes(gpu, canvas)
+  const { opticalMotion } = await import('/tests/optics/shear.mjs')
+  const { whiteSky, transmission } = await import('/tests/optics/transfer.mjs')
+  const assets = await loadAssets(compact)
+  assets.sky.close()
+  assets.sky = whiteSky()
+  const gpu = await createGPU(canvas, assets, () => { throw Error('WebGPU device lost') })
+  const targets = captureVolumes(gpu, canvas)
+  const { device, disk } = targets
   const { width: w, height: h } = disk
   const bytesPerRow = Math.ceil(w * 8 / 256) * 256
   const buffer = device.createBuffer({
@@ -155,7 +161,8 @@ async function distant(compact) {
     for (const view of views) rows.push(await measure(view, time))
   }
   buffer.destroy()
-  return { rows, w, h }
+  const motion = opticalMotion(gpu, canvas, frameAt, nodeRadius)
+  return { rows, w, h, motion, transfer: await transmission(flight, gpu, targets) }
 }
 
 function summary(rows) {
@@ -221,6 +228,24 @@ function checkFrame(row) {
   assert.ok(Y / n > .28, 'Near outer disk went dark at ' + when)
 }
 
+// Track real orbital motion even on the compact volume grid. Average over
+// phases because the 3D surface can present a different radius at each tick.
+function checkShear(samples, compact) {
+  const rings = Object.values(Object.groupBy(samples, row => row.radius))
+  let previous = Infinity
+  for (const ring of rings) {
+    const { radius, expected } = ring[0]
+    const speed = ring.reduce((sum, row) => sum + row.velocity, 0) / ring.length
+    const ratio = speed / expected
+    const minimum = compact ? 0.75 : 0.8
+    const detail = ' at ' + radius + ' Rs (measured ' + speed + ', expected ' + expected + ' rad/s)'
+    assert.ok(ring.every(row => row.peak > 0.42), 'No coherent plasma motion' + detail)
+    assert.ok(ratio > minimum && ratio < 1.35, 'Incorrect displayed orbital speed' + detail)
+    assert.ok(speed < previous, 'No differential rotation' + detail)
+    previous = speed
+  }
+}
+
 const server = await createServer({ server: { host: '127.0.0.1', port: 5224 }, logLevel: 'error' })
 let browser
 try {
@@ -236,7 +261,7 @@ try {
     contentType: 'text/html', body: '<!doctype html><link rel="icon" href="data:,">',
   }))
   await page.goto('/distant-test')
-  const { rows, w, h } = await page.evaluate(distant, process.argv.includes('--phone'))
+  const { rows, w, h, transfer, motion } = await page.evaluate(distant, process.argv.includes('--phone'))
   assert.deepEqual(errors, [])
   const groups = Object.values(Object.groupBy(rows, r => r.observer + "/" + r.angle))
   const values = groups.map(summary)
@@ -245,8 +270,14 @@ try {
   console.log('Arc b 2.5–3.4 crossing radii 3.4–8.4. Both disk faces at 0.463 radians.')
   if (process.argv.includes('--detail')) console.table(rows.map(r => summary([r])))
   console.table(values)
+  console.table(motion)
+  checkShear(motion, process.argv.includes('--phone'))
   rows.forEach(checkFrame)
   values.forEach(checkBand)
+  console.table(transfer)
+  for (const sample of transfer) {
+    assert.ok(sample.T < 0.15, 'Unphysical sky leak through the disk at ' + JSON.stringify(sample))
+  }
 } finally {
   await browser?.close()
   await server.close()
