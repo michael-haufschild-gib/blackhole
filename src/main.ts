@@ -66,6 +66,7 @@ function run(engine: Renderer) {
   document.documentElement.dataset.renderer = engine.name
   if (params.get('view') === 'wide') flight.camera = 'Wide'
   if (params.get('view') === 'flyby') flight.flyby()
+  if (params.get('view') === 'grazing') flight.grazing()
   if (params.get('view') === 'edge') flight.edgeOn()
   if (params.get('view') === 'distant') flight.distant()
   if (params.get('view') === 'inclined') flight.distant(0.463)

@@ -23,6 +23,7 @@ const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(mi
 const ease = (a: number, b: number, t: number) => a + (b - a) * t
 const arc = (x: number) => Math.atan2(sin(x), cos(x))
 const damp = (k: number, dt: number) => 1 - Math.exp(-k * dt)
+const smooth = (t: number) => t * t * (3 - 2 * t)
 const scaled = (a: Vec, n: number): Vec => [a[0] * n, a[1] * n, a[2] * n]
 const dot = (a: Vec, b: Vec) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 const sum = (a: Vec, b: Vec): Vec => [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
@@ -79,6 +80,9 @@ export class Flight {
   private orbitDrag = 0
   private lockedAt: number | undefined = undefined
   private orbitPhase = 1
+  private mountPhase = 1
+  private bankOffset = 0
+  private aspect = 16 / 9
   private trackingPhase = 1
   private surfSpeed = 0.48
   private surfHeight = 0.236
@@ -113,6 +117,19 @@ export class Flight {
     this.camera = 'Flyby'
   }
 
+  // Look along the orbital flow, high enough to see the pressure fronts
+  // pass underneath. Start with a settled manual lens and no thrust.
+  grazing() {
+    this.reset()
+    this.mode = 'free'
+    this.orbitPhase = this.trackingPhase = this.mountPhase = 0
+    this.roll = this.speed = this.throttle = 0
+    this.radius = 7.6
+    this.elevation = 0.103
+    this.yaw = this.offset = 1.245
+    this.pitch = this.aim = 0.052
+  }
+
   edgeOn() {
     this.reset()
     this.elevation = this.orbitE = 0
@@ -129,6 +146,7 @@ export class Flight {
 
   select(mode: Mode) {
     if (mode === this.mode) return
+    if (mode === 'free' && this.mountPhase > 0) this.releaseMount()
     this.mode = mode
     this.settling = 1
     this.orbitDrag = 0
@@ -142,6 +160,19 @@ export class Flight {
       this.aim = 0
       this.offset = 0
     }
+  }
+
+  // The tracking mount points at the limb, which can be over a radian
+  // from the center. Transfer its real pose to manual controls before
+  // releasing it. The lens and chase distance still ease independently.
+  private releaseMount() {
+    const { axes, pos } = this.cameraView(this.aspect)
+    this.elevation = Math.asin(clamp(pos[1] / this.radius, -1, 1))
+    this.yaw = Math.atan2(-axes.front[0], -axes.front[2])
+    this.pitch = Math.asin(clamp(-axes.front[1], -1, 1))
+    const level = basis(this.yaw, this.pitch, 0)
+    this.bankOffset = arc(Math.atan2(dot(level.up, axes.right), dot(level.up, axes.up)) - this.roll)
+    this.mountPhase = 0
   }
 
   drag(dx: number, dy: number) {
@@ -235,6 +266,8 @@ export class Flight {
     this.time += orbitStep
     this.settling = Math.max(0, this.settling - dt * 0.5)
     this.orbitPhase = clamp(this.orbitPhase + (this.mode === 'orbit' ? dt : -dt), 0, 1)
+    this.mountPhase = clamp(this.mountPhase + (this.mode === 'orbit' ? dt : -dt), 0, 1)
+    this.bankOffset *= Math.exp(-3.5 * dt)
     this.trackingPhase = clamp(this.trackingPhase + (this.mode === 'free' ? -dt : dt), 0, 1)
     this.boost = ease(this.boost, Number(c.boost), damp(4, dt))
     this.surf = ease(this.surf, Number(this.mode === 'surf'), damp(2.5, dt))
@@ -251,8 +284,8 @@ export class Flight {
   private cameraView(aspect: number) {
     // Ease the lens, camera angles and ship placement together over one
     // second. Reversing modes mid-shot resumes at the current composition.
-    const t = this.orbitPhase
-    const orbit = t * t * (3 - 2 * t)
+    const orbit = smooth(this.orbitPhase)
+    const mount = smooth(this.mountPhase)
     const wide = this.camera === 'Wide'
     const portrait = Math.max(1, 0.68 / aspect)
     const range = Math.max(0, 1 - this.radius / ORBIT_R)
@@ -260,32 +293,33 @@ export class Flight {
     // grows beyond the field of view. Leave free flight fully manual.
     const angularRadius = Math.asin((CRITICAL_B * Math.sqrt(1 - 1 / this.radius)) / this.radius)
     const near = clamp((angularRadius - 0.28) / 0.42, 0, 1)
-    const limb = (angularRadius - 0.12) * near * near * (3 - 2 * near)
+    const limb = (angularRadius - 0.12 + 0.198 * smooth(near)) * smooth(near)
     const pull = 0.5 - 0.5 * cos((this.lockedAt ?? this.time) * 0.117)
     // Ease the off-axis chase shot back to the center as the whole
     // disk comes into view. The framing stays fixed during a drag.
     const retreat = clamp((this.radius - 23) / 48, 0, 1)
-    const distant = retreat * retreat * (3 - 2 * retreat)
+    const distant = smooth(retreat)
     const narrow = clamp((1.17 - aspect) / 0.42, 0, 1)
     // Keep the focal length coupled to the actual approach, even while
     // transitioning from orbit. Wide and free flight retain their own lenses.
     const manual = (0.359 + 0.15 * range + 0.085 * this.boost) * portrait
     const lens = (0.144 + 0.047 * pull * orbit * (1 - distant) + 0.267 * range ** 1.78 + 0.04 * this.boost)
       * Math.max(1, 0.675 / aspect)
-    const tracking = this.trackingPhase ** 2 * (3 - 2 * this.trackingPhase)
+    const tracking = smooth(this.trackingPhase)
     let fov = wide ? 1.17 * (manual + 0.081 * this.surf * portrait) : ease(manual, lens, tracking)
     if (!wide) fov *= 1 - 0.079 * this.surf
     let pos = this.position
-    let axes = basis(this.yaw, this.pitch, this.roll)
-    if (orbit > 0 && (this.camera === 'Chase' || this.camera === 'Pilot')) {
+    const roll = this.roll + this.bankOffset
+    let axes = basis(this.yaw, this.pitch, roll)
+    if (mount > 0 && (this.camera === 'Chase' || this.camera === 'Pilot')) {
       const offset = ease(0.14 - 0.09 * pull, -0.117, narrow)
-      const pan = (offset * (1 - distant) + (aspect < 0.92 ? -1 : 1) * limb) * orbit
-      const bank = ease(this.roll, 0.095, narrow * orbit)
-      const lift = (-0.032 + 0.035 * narrow * (1 - distant)) * orbit + pan * sin(bank)
+      const pan = (offset * (1 - distant) * (1 - smooth(near)) + limb) * mount
+      const bank = ease(roll, 0.095, narrow * mount)
+      const lift = (-0.032 + 0.035 * narrow * (1 - distant)) * mount + pan * sin(bank)
       axes = offsetBasis(this.yaw, this.pitch, pan * cos(bank), lift, bank)
     }
-    if (wide && limb > 0 && orbit > 0) {
-      axes = offsetBasis(this.yaw, this.pitch, limb * orbit, 0, this.roll)
+    if (wide && limb > 0 && mount > 0) {
+      axes = offsetBasis(this.yaw, this.pitch, limb * mount, 0, roll)
     }
     if (this.camera === 'Flyby') {
       // A long lens at a shallow angle tracks the junction of the direct
@@ -293,20 +327,20 @@ export class Flight {
       const elapsed = (this.lockedAt ?? this.time) - this.shotStart
       const drift = sin(0.14 * elapsed)
       const swing = 0.5 - 0.5 * cos(0.17 * elapsed)
-      const tilt = this.roll - 0.119 + 0.055 * drift
+      const tilt = roll + mount * (-0.119 + 0.055 * drift)
       const separation = Math.min(aspect * 0.99, 0.91) - 0.344 * swing + 0.02 * drift
       const lift = 0.208 - 0.042 * cos(0.15 * elapsed)
       const lens = (0.12 + 0.02 * swing + range * 0.16) * Math.max(1, 1.04 / aspect)
       fov = ease(fov * 0.65, lens, orbit)
       const pitch = this.elevation * 0.365
-      pos = scaled(basis(this.theta, ease(this.elevation, pitch, orbit), 0).front, -this.radius)
+      pos = scaled(basis(this.theta, ease(this.elevation, pitch, mount), 0).front, -this.radius)
       const dx = 2 * lens * (cos(tilt) * separation - sin(tilt) * lift)
       const dy = 2 * lens * (sin(tilt) * separation + cos(tilt) * lift)
       axes = offsetBasis(
         this.yaw,
-        ease(this.pitch, pitch, orbit),
-        (Math.atan(dx) + 0.53 * limb) * orbit,
-        Math.atan(dy) * orbit,
+        ease(this.pitch, pitch, mount),
+        (Math.atan(dx) + 0.53 * limb) * mount,
+        Math.atan(dy) * mount,
         tilt,
       )
     }
@@ -314,6 +348,7 @@ export class Flight {
   }
 
   frame(aspect: number, height: number, look: number[]) {
+    this.aspect = aspect
     const { orbit, wide, axes, pos, fov } = this.cameraView(aspect)
     const f = this.frameBuffer
     f.set(pos)
@@ -356,7 +391,8 @@ export class Flight {
       : 0.014 * sin(this.time * 0.34) - 0.008 * this.surf
     let cy = flyby
       ? ease(-0.22, 0.18 + 0.24 * sweep - 0.026 * sin(0.39 * elapsed), orbit)
-      : -(aspect < 0.85 ? 0.45 : 0.58) + 0.008 * sin(this.time * 0.95) + 0.159 * this.surf
+      : -ease(0.45, 0.58, smooth(clamp((aspect - 0.7) / 0.3, 0, 1)))
+        + 0.008 * sin(this.time * 0.95) + 0.159 * this.surf
     if (!wide && !flyby && orbit > 0) {
       const wideShot = clamp((aspect - 0.94) / 0.38, 0, 1)
       cx += (ease(0.32, -0.43, wideShot) + 0.13 * sin(0.112 * this.time)) * orbit

@@ -114,6 +114,41 @@ test('mode changes preserve the shot and ease camera and ship offsets together',
   }
 })
 
+function closeOrbit(camera: Camera) {
+  const f = new Flight()
+  f.camera = camera
+  for (let i = 0; i < 5; i++) f.zoom(-0.6)
+  fly(f, 4)
+  return f
+}
+
+test('entering free flight takes over the actual sightline even at minimum orbit', () => {
+  for (const aspect of [0.46, 0.92, 1.78, 2.17]) {
+    for (const camera of ['Chase', 'Pilot', 'Wide', 'Flyby'] as const) {
+      const f = closeOrbit(camera)
+      const { frame: entry } = snapshot(f, aspect)
+      f.select('free')
+      for (let i = 0; i < 90; i++) {
+        fly(f, 1 / 60)
+        const { frame } = snapshot(f, aspect)
+        for (const j of [0, 1, 2, 12, 13, 14]) {
+          assert.ok(Math.abs(entry[j] - frame[j]) < 1e-5,
+            `${camera} at aspect ${aspect} dropped the limb at frame ${i}, axis ${j}`)
+        }
+      }
+      fly(f, 0.5, { yaw: 1 })
+      assert.ok(Math.abs(snapshot(f, aspect).frame[12] - entry[12]) > 0.01)
+    }
+  }
+})
+
+test('resolution rounding cannot flip the horizon or displace the chase ship', () => {
+  const f = closeOrbit('Chase')
+  for (const aspect of [0.85, 0.92]) {
+    assertSmoothStep(snapshot(f, aspect - 0.0001), snapshot(f, aspect + 0.0001))
+  }
+})
+
 function assertOrthonormal(frame: Float32Array) {
   assert.ok(frame.every(Number.isFinite))
   for (const i of [4, 8, 12]) {
