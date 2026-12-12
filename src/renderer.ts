@@ -20,10 +20,10 @@ export type Assets = {
   mesh: ReturnType<typeof buildShip>
 }
 
-// Chosen once, independent of orientation and window resizing. Keep touch
-// laptops with a primary fine pointer on the desktop path.
+// WebKit can advertise a coarse pointer with zero reported touch points.
+// Use the primary pointer so touch laptops with a mouse keep desktop detail.
 export function compactDevice() {
-  return matchMedia('(pointer: coarse)').matches && navigator.maxTouchPoints > 0
+  return matchMedia('(pointer: coarse)').matches
 }
 
 async function resource(name: string) {

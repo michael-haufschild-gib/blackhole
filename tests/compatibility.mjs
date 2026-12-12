@@ -47,6 +47,11 @@ async function open(page, scenario, errors) {
   else assert.equal(renderer, 'WebGL 2')
   await page.locator('#boot').waitFor({ state: 'detached' })
   await page.evaluate(() => document.fonts.ready)
+  const maps = await page.evaluate(() => performance.getEntriesByType('resource')
+    .map(entry => new URL(entry.name).pathname)
+    .filter(path => /\.(webp|bin)$/.test(path)).sort())
+  assert.deepEqual(maps, ['/compact/sky.webp', '/compact/strands.webp', '/compact/vapor.bin'],
+    'Touch-first browsers should load only the compact sky and plasma')
   if (scenario.init === restrictGL) {
     const blocked = await page.evaluate(() => [...new Set(window.blockedExtensions)].sort())
     assert.deepEqual(blocked, ['EXT_color_buffer_float', 'EXT_color_buffer_half_float'])
@@ -161,6 +166,8 @@ async function exercise(page, renderer) {
       return canvas.clientWidth === width && canvas.clientHeight === height &&
         Math.abs(canvas.width / canvas.height - width / height) < 0.02
     }, size)
+    const pixels = await page.locator('#space').evaluate(canvas => canvas.width * canvas.height)
+    assert.ok(pixels <= 810_000, `Touch Auto pixel budget exceeded at ${size.width}×${size.height}: ${pixels}`)
     frames.push(await checkFrame(page, size))
     await testPad(page, mode)
   }
