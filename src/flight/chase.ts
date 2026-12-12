@@ -1,5 +1,6 @@
 import type { Flight } from '../flight.ts'
 import { basis, clamp, damp, dot, ease, ORBIT_R, scaled, smooth, type Vec } from './geometry.ts'
+import { tourFraming, TOUR_DURATION } from './tour.ts'
 
 const { sin, cos } = Math
 
@@ -17,14 +18,13 @@ function standoff(
   lens: number,
 ) {
   const pullback = 1 + 1.36 * Math.max(0, f.radius / ORBIT_R - 1)
-  const framing = Math.max(1, 0.71 / aspect)
   if (flyby) {
     const portrait = Math.min(1, 0.88 * aspect + 0.115)
     return 1 / (lens * portrait * (0.31 - 0.108 * sweep))
   }
   const chase = ease(ease(102, 254, f.surf), 196, orbit)
   const distance = wide ? 296 : chase
-  return (distance * pullback) / Math.pow(framing, 0.48)
+  return distance * pullback
 }
 
 export class Chase {
@@ -34,19 +34,21 @@ export class Chase {
   private y = 0
   private pan = 0
   private tilt = 0
-  private departure = 0
-
-  depart() {
-    this.departure = 1
-  }
+  private shot = tourFraming(0)
+  private tracking = 0
 
   steer(dx: number, dy: number) {
     this.pan = clamp(this.pan + dx, -1, 1)
     this.tilt = clamp(this.tilt + dy, -1, 1)
   }
 
-  advance(dt: number) {
-    this.departure = Math.max(0, this.departure - dt / 9)
+  advance(dt: number, tourTime?: number) {
+    // Keep the last composition on takeover. Ease back to the normal
+    // chase mount while steering and wheel rotation remain responsive.
+    if (tourTime !== undefined) {
+      this.shot = tourFraming(tourTime)
+      this.tracking = clamp((TOUR_DURATION - tourTime) / 13, 0, 1)
+    } else this.tracking = Math.max(0, this.tracking - dt / 5)
     // Keep the ring on the pilot's clock. The orbit slows near the disk,
     // while the ship keeps rolling once every sixteen flight seconds.
     this.wheelAngle = (this.wheelAngle + (dt * Math.PI) / 8) % (2 * Math.PI)
@@ -81,21 +83,18 @@ export class Chase {
       cx += (ease(0.32, -0.43, wideShot) + 0.13 * sin(0.112 * f.time)) * orbit
       cy += (ease(0.139, 0.273, wideShot) + 0.064 * cos(f.time * 0.162)) * orbit
     }
-    // Let the ship drift within the chase frame, with stronger buffeting
-    // in the gas. This never alters the optical axis or the lens.
-    const chop = (0.22 + 0.23 * f.surge + 0.66 * f.boost) * f.surf
-    cx += chop * (0.025 * sin(1.43 * f.time) + 0.008 * sin(3.57 * f.time))
-    cy += chop * (0.024 * cos(1.62 * f.time) + 0.013 * sin(4.4 * f.time))
     // The camera trails a turn before its gimbal settles back on the hull.
     if (!flyby) {
-      // Cross the limb as the local chase camera pulls back. The
-      // spacecraft is the only object with perceptible parallax here.
-      const pull = smooth(this.departure)
-      cx = ease(cx, -Math.min(0.57, 0.77 * aspect), pull)
-      cy = ease(cy, 0.23, pull)
+      const follow = smooth(this.tracking)
+      cx = ease(cx, this.shot.x * Math.min(1, 1.45 * aspect), follow)
+      cy = ease(cy, this.shot.y, follow)
       cx -= (0.19 * this.x) / Math.max(0.63, aspect)
       cy += 0.19 * this.y
     }
+    // Keep a little buffeting even on the programmed pass.
+    const chop = (0.22 + 0.23 * f.surge + 0.66 * f.boost) * f.surf
+    cx += chop * (0.025 * sin(1.43 * f.time) + 0.008 * sin(3.57 * f.time))
+    cy += chop * (0.024 * cos(1.62 * f.time) + 0.013 * sin(4.4 * f.time))
     return { cx, cy }
   }
 
@@ -105,8 +104,8 @@ export class Chase {
     return flyby
       ? basis(-0.72 + 0.1 * sin(0.27 * elapsed), 0.275 + 0.104 * sin(0.15 * elapsed), spin)
       : basis(
-          0.29 -
-            smooth(this.departure) +
+          0.29 +
+            smooth(this.tracking) * this.shot.yaw +
             0.64 * this.x +
             0.13 * cos(f.time * 0.33) +
             bank +
@@ -129,7 +128,8 @@ export class Chase {
     const flyby = f.camera === 'Flyby'
     const sweep = 0.5 - 0.5 * cos(0.17 * elapsed)
     const chase = standoff(f, aspect, flyby, wide, sweep, orbit, frame[11])
-    const distance = flyby ? chase : chase / Math.pow(13.6, smooth(this.departure))
+    const pull = Math.pow(this.shot.distance / chase, smooth(this.tracking))
+    const distance = flyby ? chase : (chase * pull) / Math.pow(Math.max(1, 0.71 / aspect), 0.48)
     const size = 1 / (distance * frame[11])
     frame[32] = 1
     frame[34] = size

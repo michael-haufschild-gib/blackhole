@@ -141,34 +141,68 @@ test('forward thrust from the opening shot grazes the limb in Free flight', () =
   }
 })
 
-function watchTour(aspect: number) {
+function shot(f: Flight, aspect: number) {
+  const { frame, ship } = f.frame(aspect, 900, look)
+  assert.ok(ship)
+  return { frame: frame.slice(), x: 0.5 * ship[12] / ship[15], y: 0.5 * ship[13] / ship[15] }
+}
+
+function watchTour(aspect: number, hz: number) {
   const f = new Flight()
   f.tour()
-  const shot = () => f.frame(aspect, 900, look).frame.slice()
-  let last = shot()
-  const first = last[34]
+  let last = shot(f, aspect)
+  const first = last.frame[34]
   assert.ok(first > 0.14 && first < 0.39, 'launch should be beside the ship')
-  for (let tick = 1; tick <= 65 * 60; tick++) {
-    f.update(1 / 60, idle)
-    const next = shot()
-    const at = ' at ' + tick / 60 + 's'
-    assert.ok(Math.abs(f.radius - Math.hypot(last[0], last[1], last[2])) < 0.052, 'teleport' + at)
-    const shift = Math.hypot(next[12] - last[12], next[13] - last[13], next[14] - last[14])
-    assert.ok(shift < 0.018 && Math.abs(next[11] / last[11] - 1) < 0.027, 'camera cut' + at)
-    assert.ok(Math.abs(next[34] / last[34] - 1) < 0.036, 'jump in projected ship size' + at)
-    if (tick === 12 * 60) {
-      assert.ok(next[34] < first / 12 && next[1] > 8, 'lost the wide view')
-    }
-    if (tick === 34 * 60) {
-      assert.ok(f.touring && f.mode === 'surf' && f.radius < 8.5 && next[1] < 0.3)
-    }
+  let vx = 0, vy = 0, travel = 0, crossings = 0
+  for (let tick = 1; tick <= 150 * hz; tick++) {
+    const mode = f.mode
+    f.update(1 / hz, idle)
+    const next = shot(f, aspect)
+    const a = last.frame, b = next.frame
+    const at = ' at ' + tick / hz + 's, aspect ' + aspect
+    // Check the projected hub itself. The lens can be perfectly smooth
+    // while the ship traverses a fifth of the screen in one second.
+    const dx = (next.x - last.x) * hz, dy = (next.y - last.y) * hz
+    assert.ok(Math.hypot(dx, dy) < 0.085, 'ship rushed across frame' + at)
+    assert.ok(Math.hypot(dx - vx, dy - vy) * hz < 0.12, 'ship lurched' + at)
+    vx = dx
+    vy = dy
+    travel += Math.hypot(dx, dy) / hz
+    assert.ok(Math.abs(f.radius - Math.hypot(a[0], a[1], a[2])) * hz < 3.12, 'teleport' + at)
+    const shift = Math.hypot(b[12] - a[12], b[13] - a[13], b[14] - a[14])
+    assert.ok(shift * hz < 0.24 && Math.abs(b[11] / a[11] - 1) * hz < 0.18, 'camera cut' + at)
+    assert.ok(Math.abs(b[34] / a[34] - 1) * hz < 0.6, 'jump in projected ship size' + at)
+    assert.ok(Math.abs(b[21] - a[21]) * hz < 0.18, 'abrupt change of plasma clock' + at)
+    crossings += Number(mode !== f.mode)
     last = next
   }
+  assert.equal(crossings, 2)
+  assert.ok(travel > 1.6, 'ship stays pinned to the screen')
   assert.ok(!f.touring && f.mode === 'orbit' && Math.abs(f.radius - 19.65) < 0.001)
 }
 
+test('tour skims the plasma, dives toward the inner rim and crosses below the disk', () => {
+  const f = new Flight()
+  f.tour()
+  let tick = 0
+  function at(seconds: number) {
+    for (; tick < seconds * 30; tick++) f.update(1 / 30, idle)
+    const { frame } = shot(f, 1.6)
+    return { height: frame[1], size: frame[34], radius: f.radius, mode: f.mode }
+  }
+  const launch = at(0)
+  const wide = at(12)
+  assert.ok(wide.size < launch.size / 12 && wide.height > 8, 'lost the wide view')
+  const skim = at(41)
+  assert.equal(skim.mode, 'surf')
+  assert.ok(skim.radius < 8.5 && skim.height > 0 && skim.height < 0.3, 'missed the plasma skim')
+  assert.ok(at(57).size > 0.08, 'no close pass alongside the ship in Surf')
+  assert.ok(at(76).radius < 5.5, 'never reached the inner rim')
+  assert.ok(at(120).height < -3 && f.touring, 'missed the underside of the disk')
+})
+
 test('tour pulls clear of the ring, climbs and dives into real Disk Surf without a cut', () => {
-  for (const aspect of [0.46, 1.6]) watchTour(aspect)
+  for (const [aspect, hz] of [[0.46, 30], [1, 24], [1.6, 60], [2.39, 120]]) watchTour(aspect, hz)
 })
 
 test('a paused tour holds its pose, genuine pilot input takes over at any point', () => {
@@ -183,7 +217,7 @@ test('a paused tour holds its pose, genuine pilot input takes over at any point'
     (f) => f.update(1 / 60, { ...idle, rise: 1 }),
     (f) => f.update(1 / 60, { ...idle, boost: true }),
   ]
-  for (const tick of [45, 19 * 30, 38 * 30, 54 * 30]) {
+  for (const tick of [45, 19 * 30, 30 * 30, 54 * 30, 76 * 30, 100 * 30, 139 * 30]) {
     for (const change of changes) {
       const f = new Flight()
       f.tour()
@@ -197,6 +231,27 @@ test('a paused tour holds its pose, genuine pilot input takes over at any point'
       const r = f.radius
       change(f)
       assert.ok(!f.touring && Math.abs(f.radius - r) < 0.08, 'pilot takeover cut or ignored')
+    }
+  }
+})
+
+test('releasing the tour during a bank or a partial mode change preserves the view', () => {
+  for (const aspect of [0.46, 1.6]) {
+    for (const second of [0.5, 24, 29.75, 30.25, 55, 75, 88, 99.75, 100.25, 132]) {
+      const f = new Flight()
+      f.tour()
+      for (let i = 0; i < second * 60; i++) f.update(1 / 60, idle)
+      const start = shot(f, aspect)
+      f.select(f.mode)
+      assert.deepEqual(shot(f, aspect), start)
+      f.update(1 / 60, idle)
+      const next = shot(f, aspect)
+      for (const i of [4, 8, 12]) {
+        const delta = [i, i + 1, i + 2].map((k) => next.frame[k] - start.frame[k])
+        assert.ok(Math.hypot(...delta) < 0.005, 'camera jerk at ' + second)
+      }
+      assert.ok(Math.abs(next.frame[11] / start.frame[11] - 1) < 0.005, 'lens jerk at ' + second)
+      assert.ok(Math.hypot(next.x - start.x, next.y - start.y) < 0.002, 'ship jerk at ' + second)
     }
   }
 })

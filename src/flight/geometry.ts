@@ -21,3 +21,14 @@ export function basis(yaw: number, pitch: number, roll: number) {
     up: sum(scaled(horizontal, -sin(roll)), scaled(up, cos(roll))),
   }
 }
+
+// Apply a lens offset *in camera space*. Adding it to world yaw would
+// shorten its horizontal projection as the observer climbs over the pole.
+export function offsetBasis(yaw: number, pitch: number, pan: number, lift: number, roll: number) {
+  const base = basis(yaw, pitch, 0)
+  const local = basis(pan, lift, roll)
+  function world([x, y, z]: Vec) {
+    return sum(sum(scaled(base.right, x), scaled(base.up, y)), scaled(base.front, -z))
+  }
+  return { right: world(local.right), up: world(local.up), front: world(local.front) }
+}

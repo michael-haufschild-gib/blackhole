@@ -8,6 +8,7 @@ import {
   damp,
   dot,
   ease,
+  offsetBasis,
   ORBIT_R,
   scaled,
   smooth,
@@ -35,17 +36,6 @@ const SURF_R = 8.8
 const SURF_HEIGHT = 0.236
 const C = 4
 
-// Apply a lens offset *in camera space*. Adding it to world yaw would
-// shorten its horizontal projection as the observer climbs over the pole.
-function offsetBasis(yaw: number, pitch: number, pan: number, lift: number, roll: number) {
-  const base = basis(yaw, pitch, 0)
-  const local = basis(pan, lift, roll)
-  function world([x, y, z]: Vec) {
-    return sum(sum(scaled(base.right, x), scaled(base.up, y)), scaled(base.front, -z))
-  }
-  return { right: world(local.right), up: world(local.up), front: world(local.front) }
-}
-
 export class Flight {
   mode: Mode = 'orbit'
   private view: Camera = 'Chase'
@@ -54,7 +44,7 @@ export class Flight {
     return this.view
   }
   set camera(value: Camera) {
-    this.tourTime = undefined
+    this.endTour()
     if (this.view !== value) {
       this.shotStart = this.time
       this.lockedAt = undefined
@@ -92,6 +82,7 @@ export class Flight {
   private frameBuffer = new Float32Array(36)
   private chase = new Chase()
   private tourTime: number | undefined = undefined
+  private handoff = 0
 
   get touring() {
     return this.tourTime !== undefined
@@ -162,25 +153,41 @@ export class Flight {
 
   tour() {
     this.reset()
-    this.chase.depart()
     this.tourTime = 0
+    this.chase.advance(0, 0)
+  }
+
+  private endTour() {
+    if (!this.touring) return
+    this.tourTime = undefined
+    this.handoff = 1
+    // Inherit the actual view, even halfway through a turn. In Surf these
+    // offsets become the pilot's aim. In Orbit they ease back to center.
+    if (this.mode === 'free' || (this.mode === 'surf' && this.settling)) return
+    const surf = this.mode === 'surf'
+    this.offset = arc(this.yaw - this.theta) + (surf ? this.shoulder : 0)
+    this.aim = this.pitch - this.elevation - (surf ? this.surfPitch : 0.044)
   }
 
   private direct(dt: number, c: Controls) {
     if (this.tourTime === undefined) return
     if (c.thrust || c.strafe || c.rise || c.boost || c.yaw || c.pitch) {
-      this.tourTime = undefined
+      this.endTour()
       return
     }
     const t = this.tourTime + dt
     const path = tourPath(t, ORBIT_INCLINE)
-    this.guide(path.surf ? 'surf' : 'orbit')
+    // This is one continuous orbit. Switching the HUD and the available
+    // controls must not restart the manual arrival or reset the lens.
+    this.mode = path.orbit < 0.5 ? 'surf' : 'orbit'
     this.orbitR = path.radius
     this.orbitE = path.elevation
-    this.surfHeight = path.surf ? path.height : SURF_HEIGHT
+    this.surfSpeed = path.speed
+    this.surfHeight = this.mode === 'surf' ? Math.tan(path.elevation) * path.radius : SURF_HEIGHT
     this.offset = path.offset
     this.aim = path.aim
     this.tourTime = path.finished ? undefined : t
+    return path
   }
 
   // Look along the orbital flow, high enough to see the pressure fronts
@@ -211,13 +218,14 @@ export class Flight {
   }
 
   select(mode: Mode) {
-    this.tourTime = undefined
     this.guide(mode)
+    this.endTour()
   }
 
   private guide(mode: Mode) {
     if (mode === this.mode) return
     if (mode === 'free' && this.mountPhase > 0) this.releaseMount()
+    this.handoff = 0
     this.mode = mode
     this.settling = 1
     this.orbitDrag = 0
@@ -248,7 +256,7 @@ export class Flight {
 
   drag(dx: number, dy: number) {
     if (!dx && !dy) return
-    this.tourTime = undefined
+    this.endTour()
     this.chase.steer(dx, dy)
     if (this.mode === 'orbit') {
       this.lockedAt ??= this.time
@@ -262,7 +270,7 @@ export class Flight {
 
   zoom(delta: number) {
     if (!delta) return
-    this.tourTime = undefined
+    this.endTour()
     const factor = Math.exp(clamp(delta, -0.6, 0.6))
     if (this.mode === 'free') this.freeSpeed = clamp(this.freeSpeed / factor, 0.2, 2)
     else if (this.mode === 'surf') this.orbitR = clamp(this.orbitR * factor, 4.45, 13.2)
@@ -294,9 +302,8 @@ export class Flight {
     this.speed = hypot(...this.velocity) / C
   }
 
-  private guided(dt: number, c: Controls, orbitStep: number) {
-    const surf = this.mode === 'surf'
-    if (surf) {
+  private steerOrbit(dt: number, c: Controls) {
+    if (this.mode === 'surf') {
       this.orbitR = clamp(this.orbitR + dt * c.strafe * 2.1, 4.45, 13.2)
       this.surfSpeed = clamp(this.surfSpeed + dt * c.thrust * 0.4, 0.12, 0.8)
       this.surfHeight = clamp(this.surfHeight + dt * c.rise * 0.48, 0.085, 1.7)
@@ -306,7 +313,24 @@ export class Flight {
       this.orbitE = clamp(this.orbitE + dt * c.rise * 0.53, -1.52, 1.52)
       this.orbitDrag += c.strafe * dt * 0.68
     }
+  }
 
+  private get shoulder() {
+    const radius = Math.asin((CRITICAL_B * Math.sqrt(1 - 1 / this.radius)) / this.radius)
+    // Round the join between the fixed bearing and the growing limb
+    // so crossing it on the way down doesn't kink the camera motion.
+    const arc = radius - 0.067
+    const join = Math.max(0, 0.02 - Math.abs(arc - 0.115))
+    return Math.max(0.115, arc) + (join * join) / 0.08 - 0.022 * sin(this.time * 0.35)
+  }
+
+  private get surfPitch() {
+    return -0.043 + 0.007 * sin(this.time * 0.7)
+  }
+
+  private guided(dt: number, c: Controls, orbitStep: number) {
+    if (!this.touring) this.steerOrbit(dt, c)
+    const surf = this.touring ? this.surf : Number(this.mode === 'surf')
     const turn = this.orbitDrag * damp(22, dt)
     this.orbitDrag -= turn
     const stiffness = ease(6.2, 1.2, this.settling)
@@ -314,40 +338,49 @@ export class Flight {
     this.elevation = ease(
       this.elevation,
       this.orbitE,
-      damp(surf ? stiffness * 0.9 : ease(22, 1.2, this.settling), dt),
+      damp(ease(ease(22, 1.2, this.settling), stiffness * 0.9, surf), dt),
     )
-    const targetSpeed = surf ? this.surfSpeed : Math.sqrt(0.5 / (this.radius - 1))
+    const targetSpeed = ease(Math.sqrt(0.5 / (this.radius - 1)), this.surfSpeed, surf)
     this.speed = ease(this.speed, ease(targetSpeed, 0.965, this.boost), damp(3, dt))
     this.angleSpeed = (C * this.speed * Math.sqrt(1 - 1 / this.radius)) / this.radius
     this.theta += this.angleSpeed * orbitStep + turn
     const glide = 1 - this.settling * this.settling
     // Keep looking along the approaching limb as its angular radius grows.
-    const arcRadius = Math.asin((CRITICAL_B * Math.sqrt(1 - 1 / this.radius)) / this.radius)
-    const shoulder = Math.max(0.115, arcRadius - 0.067) - 0.022 * sin(this.time * 0.35)
-    const yaw = this.theta + (surf ? -shoulder * glide + this.offset : 0)
-    const pitch = this.elevation + (surf ? -0.043 + this.aim + 0.007 * sin(this.time * 0.7) : 0.044)
+    const look = Math.max(surf, smooth(this.handoff))
+    const yaw = this.theta - surf * this.shoulder * glide + this.offset * look
+    const pitch = this.elevation + ease(0.044, this.surfPitch, surf) + this.aim * look
     // In orbit the eye and view rotate as a single rigid body. Retain
     // easing when initially returning to orbit from an arbitrary heading.
-    const steer = !surf && this.settling === 0 ? 1 : damp(ease(14, 1.5, this.settling), dt)
+    const fixed = this.touring || (!surf && (this.settling === 0 || this.handoff > 0))
+    const steer = fixed ? 1 : damp(ease(14, 1.5, this.settling), dt)
     this.yaw += arc(yaw - this.yaw) * steer
     this.pitch = ease(this.pitch, pitch, steer)
   }
 
+  private advanceMount(dt: number, orbit?: number) {
+    this.chase.advance(dt, this.tourTime)
+    this.settling = Math.max(0, this.settling - dt * 0.5)
+    this.handoff = Math.max(0, this.handoff - dt / 4)
+    // Restore the manual lens and bank gradually without slowing input.
+    dt *= 1 - 0.96 * smooth(this.handoff)
+    const step = this.mode === 'orbit' ? dt : -dt
+    this.orbitPhase = orbit ?? clamp(this.orbitPhase + step, 0, 1)
+    this.mountPhase = orbit ?? clamp(this.mountPhase + step, 0, 1)
+    this.bankOffset *= Math.exp(-3.5 * dt)
+    this.trackingPhase = clamp(this.trackingPhase + (this.mode === 'free' ? -dt : dt), 0, 1)
+    this.surf = orbit === undefined ? ease(this.surf, Number(this.mode === 'surf'), damp(2.5, dt)) : 1 - smooth(orbit)
+    return dt
+  }
+
   update(dt: number, c: Controls) {
     if (!dt) return
-    this.direct(dt, c)
+    const path = this.direct(dt, c)
     // Keep controls in real time. Reduce the time compression of both
     // the Keplerian flow and the ship's orbit as the camera descends.
     const orbitStep = dt * (1 - 0.76 * this.surf)
     this.time += orbitStep
-    this.chase.advance(dt)
-    this.settling = Math.max(0, this.settling - dt * 0.5)
-    this.orbitPhase = clamp(this.orbitPhase + (this.mode === 'orbit' ? dt : -dt), 0, 1)
-    this.mountPhase = clamp(this.mountPhase + (this.mode === 'orbit' ? dt : -dt), 0, 1)
-    this.bankOffset *= Math.exp(-3.5 * dt)
-    this.trackingPhase = clamp(this.trackingPhase + (this.mode === 'free' ? -dt : dt), 0, 1)
+    const mountStep = this.advanceMount(dt, path?.orbit)
     this.boost = ease(this.boost, Number(c.boost), damp(4, dt))
-    this.surf = ease(this.surf, Number(this.mode === 'surf'), damp(2.5, dt))
     this.drag(c.yaw * dt * 1.25, c.pitch * dt)
     if (this.mode === 'free') this.free(dt, c)
     else this.guided(dt, c, orbitStep)
@@ -355,12 +388,11 @@ export class Flight {
     const tilt =
       this.mode === 'orbit' ? -0.19 : this.mode === 'surf' ? -0.155 + 0.043 * sin(this.time * 0.58) : 0
     const bank = this.mode === 'orbit' ? 0 : c.strafe * 0.12
-    this.roll = ease(this.roll, tilt + bank, damp(4, dt))
+    this.roll = ease(this.roll, path?.bank ?? tilt + bank, damp(4, mountStep))
   }
 
   private cameraView(aspect: number) {
-    // Ease the lens, camera angles and ship placement together over one
-    // second. Reversing modes mid-shot resumes at the current composition.
+    // Reversing modes mid-shot resumes at the current composition.
     const orbit = smooth(this.orbitPhase)
     const mount = smooth(this.mountPhase)
     const wide = this.camera === 'Wide'
