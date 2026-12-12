@@ -1,0 +1,9 @@
+dist/
+node_modules/
+.DS_Store
+.test-results/
+.vercel/
+.env
+.env.*
+preview/
+LOCAL-NOTES.md

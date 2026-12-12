@@ -1,0 +1,37 @@
+{
+  "name": "periapsis",
+  "version": "1.0.0",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "lint": "node tools/lint.mjs",
+    "test": "node --experimental-strip-types --test tests/*.test.ts",
+    "test:lint": "node --test tests/lint.test.mjs",
+    "test:browser": "node tests/browser.mjs",
+    "test:passage": "node tests/passage.mjs",
+    "test:distant": "node tests/distant.mjs",
+    "test:flow": "node tests/flow.mjs",
+    "test:corona": "node tests/corona.mjs",
+    "test:bloom": "node tests/bloom.mjs",
+    "bench": "node tests/performance/bench.mjs",
+    "sustain": "node tests/performance/sustain.mjs"
+  },
+  "devDependencies": {
+    "@typescript-eslint/parser": "^8.75.0",
+    "@webgpu/types": "^0.1.64",
+    "eslint": "^10.17.0",
+    "eslint-plugin-sonarjs": "^4.2.3",
+    "naga-wasm": "^31.1.0",
+    "playwright-core": "^1.55.0",
+    "typescript": "~5.9.3",
+    "vite": "^7.2.0"
+  },
+  "dependencies": {
+    "@fontsource-variable/manrope": "^5.3.2",
+    "@fontsource-variable/space-grotesk": "^5.3.1",
+    "lucide": "^1.90.0"
+  }
+}

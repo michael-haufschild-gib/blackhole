@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en" data-type="software">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#030406" />
+    <meta name="page-type" content="software" />
+    <meta name="site-kind" content="gaming" />
+    <meta name="description" content="Fly around a black hole in real time. Follow an orbit, take the helm or skim the accretion disk." />
+    <link rel="icon" type="image/svg+xml" href="/orbit.svg" />
+    <link rel="stylesheet" href="/src/style.css" />
+    <title>Periapsis • Black hole flight simulator</title>
+  </head>
+  <body data-mode="orbit">
+    <main>
+      <canvas id="space" aria-label="Black hole flight simulation" aria-description="Press ? for flight controls."></canvas>
+      <div id="hud" hidden>
+        <header class="top">
+          <h1><img src="/orbit.svg" alt="" width="40" height="36" /><span>Periapsis</span></h1>
+          <div class="tools" role="group" aria-label="Simulation">
+            <button id="sound" aria-keyshortcuts="M"></button>
+            <button id="pause" aria-keyshortcuts="Space"></button>
+            <button id="settings-button" aria-label="Settings" title="Settings" aria-haspopup="dialog" aria-controls="settings"></button>
+            <button id="fullscreen" aria-keyshortcuts="F"></button>
+            <button id="help" class="outline" aria-label="Controls" title="Controls (?)" aria-haspopup="dialog" aria-controls="controls"><span>Controls</span></button>
+          </div>
+        </header>
+        <footer class="bottom">
+          <dl class="telemetry" aria-label="Flight telemetry">
+            <div title="Velocity as a fraction of the speed of light">
+              <dt>Velocity</dt><dd><span id="speed">0.16</span> <small>c</small></dd>
+            </div>
+            <div title="Distance from center in Schwarzschild radii">
+              <dt>Radius</dt><dd><span id="radius">19.6</span> <small>R<sub>s</sub></small></dd>
+            </div>
+          </dl>
+          <div class="modes" role="group" aria-label="Flight mode">
+            <button data-mode="orbit" aria-pressed="true" aria-keyshortcuts="1" title="Orbit (1)">Orbit</button>
+            <button data-mode="free" aria-pressed="false" aria-keyshortcuts="2" title="Free flight (2)">Free flight</button>
+            <button data-mode="surf" aria-pressed="false" aria-keyshortcuts="3" title="Disk surf (3)">Disk surf</button>
+          </div>
+          <div class="views">
+            <button id="camera" aria-haspopup="dialog" aria-controls="cameras" aria-expanded="false" title="Change camera (C)" aria-keyshortcuts="C"><span>Chase cam</span></button>
+            <button id="hide" aria-label="Hide HUD" aria-keyshortcuts="H" title="Hide HUD (H)"></button>
+          </div>
+        </footer>
+        <div id="flight-pad" role="group" aria-label="Flight controls">
+          <div id="stick" aria-hidden="true"><i></i></div>
+          <div id="altitude">
+            <button id="ascend" aria-label="Hold to ascend" aria-keyshortcuts="E"></button>
+            <button id="descend" aria-label="Hold to descend" aria-keyshortcuts="Q"></button>
+          </div>
+          <button id="boost" aria-label="Hold to boost" aria-keyshortcuts="Shift"></button>
+        </div>
+      </div>
+    </main>
+
+    <dialog id="cameras" aria-label="Camera">
+      <button data-camera="Chase" aria-pressed="true">Chase cam</button>
+      <button data-camera="Wide" aria-pressed="false">Wide cam</button>
+      <button data-camera="Pilot" aria-pressed="false">Pilot cam</button>
+      <button data-camera="Flyby" aria-pressed="false" aria-keyshortcuts="4">Flyby cam</button>
+    </dialog>
+
+    <dialog id="settings" aria-labelledby="settings-title">
+      <header>
+        <h2 id="settings-title">Settings</h2>
+        <button aria-label="Close settings" autofocus></button>
+      </header>
+      <div class="quality-heading">Quality <span id="renderer"></span></div>
+      <div id="quality" role="group" aria-label="Render quality">
+        <button aria-pressed="true">Auto</button>
+        <button aria-pressed="false">Performance</button>
+        <button aria-pressed="false">High</button>
+        <button aria-pressed="false">Ultra</button>
+      </div>
+      <div id="sliders"></div>
+      <div class="actions">
+        <button class="outline" id="reset-view">Reset view</button>
+        <button class="outline" id="reset-settings">Reset settings</button>
+      </div>
+    </dialog>
+
+    <dialog id="controls" aria-labelledby="controls-title">
+      <header>
+        <h2 id="controls-title">Controls</h2>
+        <button aria-label="Close controls" autofocus></button>
+      </header>
+      <h3 id="mode-name">Orbit</h3>
+      <p class="touch-tip"><span id="touch-controls"></span> Tap the scene to restore hidden controls.</p>
+      <ul class="bindings">
+        <li>Steer <span>Drag or arrow keys</span></li>
+        <li><span id="zoom-label">Zoom</span> <span>Scroll or pinch</span></li>
+        <li><span id="thrust-label"></span> <span><kbd>W</kbd> <kbd>S</kbd></span></li>
+        <li><span id="strafe-label"></span> <span><kbd>A</kbd> <kbd>D</kbd></span></li>
+        <li>Descend / ascend <span><kbd>Q</kbd> <kbd>E</kbd></span></li>
+        <li>Boost <kbd>Shift</kbd></li>
+      </ul>
+      <h3>Shortcuts</h3>
+      <ul class="bindings shortcuts">
+        <li>Orbit <kbd>1</kbd></li>
+        <li>Camera <kbd>C</kbd></li>
+        <li>Free flight <kbd>2</kbd></li>
+        <li>Sound <kbd>M</kbd></li>
+        <li>Disk surf <kbd>3</kbd></li>
+        <li id="fullscreen-key">Fullscreen <kbd>F</kbd></li>
+        <li>Flyby cam <kbd>4</kbd></li>
+        <li>Hide HUD <kbd>H</kbd></li>
+        <li>Pause <kbd>Space</kbd></li>
+        <li>Controls <kbd>?</kbd></li>
+        <li>Reset view <kbd>R</kbd></li>
+        <li>Close menu <kbd>Esc</kbd></li>
+      </ul>
+    </dialog>
+
+    <div id="hud-notice" role="status" hidden></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

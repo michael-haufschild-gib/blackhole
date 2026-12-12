@@ -1,0 +1,58 @@
+import { makeAtlas } from './geodesics.ts'
+import { buildShip } from './ship.ts'
+
+export const VAPOR_SIZE = 128
+export const COMPACT_VAPOR_SIZE = 64
+
+export interface Renderer {
+  name: string
+  resize(width: number, height: number, quality?: string): void
+  draw(frame: Float32Array<ArrayBuffer>, ship: Float32Array<ArrayBuffer> | null): void
+}
+
+export type Assets = {
+  compact: boolean
+  sky: ImageBitmap
+  plasma: ImageBitmap
+  vapor: Uint8Array<ArrayBuffer>
+  vaporSize: number
+  atlas: Float32Array<ArrayBuffer>
+  mesh: ReturnType<typeof buildShip>
+}
+
+// Chosen once, independent of orientation and window resizing. Keep touch
+// laptops with a primary fine pointer on the desktop path.
+export function compactDevice() {
+  return matchMedia('(pointer: coarse)').matches && navigator.maxTouchPoints > 0
+}
+
+async function resource(name: string) {
+  const response = await fetch(import.meta.env.BASE_URL + name)
+  if (!response.ok) throw new Error(`Cannot load ${name} (HTTP ${response.status})`)
+  return response
+}
+
+async function image(name: string) {
+  const blob = await (await resource(name)).blob()
+  return createImageBitmap(blob, { colorSpaceConversion: 'none' })
+}
+
+async function volume(name: string, side: number) {
+  const bytes = new Uint8Array(await (await resource(name)).arrayBuffer())
+  if (bytes.length !== 4 * side ** 3) throw new Error(`Invalid ${name} size`)
+  return bytes
+}
+
+export async function loadAssets(compact = compactDevice()): Promise<Assets> {
+  const prefix = compact ? 'compact/' : ''
+  const vaporSize = compact ? COMPACT_VAPOR_SIZE : VAPOR_SIZE
+  const maps = Promise.all([
+    image(prefix + 'sky.webp'),
+    image(compact ? 'compact/strands.webp' : 'plasma.webp'),
+    volume(prefix + 'vapor.bin', vaporSize),
+  ])
+  const atlas = makeAtlas()
+  const mesh = buildShip()
+  const [sky, plasma, vapor] = await maps
+  return { compact, atlas, mesh, sky, plasma, vapor, vaporSize }
+}

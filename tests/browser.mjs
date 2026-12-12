@@ -1,0 +1,242 @@
+// Uses local Chrome via playwright-core. Run with npm run test:browser.
+import { testHandheld } from './handheld.mjs'
+import { createServer } from 'vite'
+import { chromium } from 'playwright-core'
+import { mkdir } from 'node:fs/promises'
+import assert from 'node:assert/strict'
+
+const folder = '.test-results/'
+await mkdir(folder, { recursive: true })
+const vite = await createServer({ server: { host: '127.0.0.1', port: 5199 }, logLevel: 'error' })
+await vite.listen()
+const errors = []
+let browser
+try {
+  browser = await chromium.launch(
+    process.env.CHROME_BIN ? { executablePath: process.env.CHROME_BIN } : { channel: 'chrome' },
+  )
+  const baseURL = vite.resolvedUrls.local[0]
+  const page = await browser.newPage({ baseURL, viewport: { width: 1440, height: 900 } })
+  page.on('pageerror', (e) => errors.push(e.message))
+  page.on('console', (m) => {
+    if (m.type() === 'error' || /validation|WebGPU initialization failed/i.test(m.text()))
+      errors.push(m.location().url + ' ' + m.text())
+  })
+  const shot = (name) => page.screenshot({ path: folder + name + '.jpg', quality: 96 })
+  async function open(url, renderer) {
+    await page.goto(url)
+    await page.waitForSelector('html[data-renderer]')
+    await page.waitForSelector('#boot', { state: 'detached', timeout: 10000 })
+    assert.equal(await page.locator('html').getAttribute('data-renderer'), renderer)
+  }
+  async function waitForRadius(max) {
+    await page.waitForFunction((max) => Number(document.querySelector('#radius').textContent) <= max, max)
+  }
+  await open('/', 'WebGPU')
+  await shot('orbit')
+  const fps = await page.evaluate(async () => {
+    const start = performance.now()
+    let n = 0
+    while (performance.now() - start < 1600) {
+      await new Promise(requestAnimationFrame)
+      n++
+    }
+    return Math.round((n * 1000) / (performance.now() - start))
+  })
+  console.log('Chrome at 1440×900, orbit animation frames/s', fps)
+  await page.mouse.move(350, 400)
+  await page.mouse.down()
+  // Drive through the same nearly horizontal viewing angle as a real
+  // mouse drag. Check the stable shadow mathematically in flight.test.ts.
+  await page.mouse.move(710, 329, { steps: 18 })
+  await page.mouse.up()
+  await page.waitForTimeout(320)
+  await shot('edge')
+  await open('/?view=inclined', 'WebGPU')
+  await page.locator('#radius').filter({ hasText: '72.0' }).waitFor()
+  await shot('inclined')
+  await page.keyboard.press('r')
+  await page.locator('[data-mode="free"][aria-pressed]').click()
+  await page.keyboard.down('w')
+  await waitForRadius(18)
+  await page.keyboard.up('w')
+  await page.mouse.move(400, 200)
+  await page.mouse.down()
+  await page.mouse.move(570, 315, { steps: 6 })
+  await page.mouse.up()
+  await shot('free')
+  await page.keyboard.press('3')
+  await waitForRadius(8.9)
+  await shot('surf')
+  await page.keyboard.press('Space')
+  await page.getByRole('button', { name: 'Resume', exact: true }).waitFor()
+  const still = await page.screenshot()
+  await page.waitForTimeout(300)
+  assert.ok(still.equals(await page.screenshot()), 'paused view is stable')
+  await page.keyboard.press('Space')
+  await page.keyboard.press('4')
+  await page.keyboard.press('h')
+  await page.setViewportSize({ width: 2000, height: 800 })
+  await page.waitForTimeout(500)
+  await shot('flyby')
+  await page.keyboard.press('h')
+  await page.keyboard.press('r')
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.waitForTimeout(500)
+  await shot('phone')
+  await page.locator('#help').click()
+  await page.locator('#controls[open]').waitFor()
+  await page.keyboard.press('Escape')
+  await page.locator('#settings-button').click()
+  await page.locator('#quality button').last().click()
+  await page.locator('#renderer').filter({ hasText: 'WebGPU' }).waitFor()
+  const doppler = page.getByRole('slider', { name: 'Doppler color' })
+  assert.equal(await doppler.inputValue(), '0.45')
+  await shot('phone-settings')
+  await doppler.press('Home')
+  assert.equal(await doppler.inputValue(), '0')
+  await doppler.press('End')
+  assert.equal(await doppler.inputValue(), '1')
+  await page.locator('#reset-settings').click()
+  assert.equal(await doppler.inputValue(), '0.45')
+  await page.keyboard.press('Escape')
+  await page.setViewportSize({ width: 1024, height: 768 })
+  await open('/?gl', 'WebGL 2')
+  await shot('fallback')
+
+  // Isolate material motion by pinning every other uniform, including
+  // camera, exposure, bloom, grain and light sources.
+  await page.route('**/material-test', (route) =>
+    route.fulfill({
+      contentType: 'text/html',
+      body: '<!doctype html><link rel="icon" href="data:,"><title>Material test</title>',
+    }),
+  )
+  await page.goto('/material-test')
+  const result = await page.evaluate(async () => {
+    const [{ Flight }, { loadAssets }, { createGPU }, { testSurf, resizeWithVolume }] = await Promise.all([
+      import('/src/flight.ts'),
+      import('/src/renderer.ts'),
+      import('/src/gpu.ts'),
+      import('/tests/surf.mjs'),
+    ])
+    const assets = await loadAssets()
+    const image = document.createElement('canvas')
+    const scratch = document.createElement('canvas')
+    const w = 960,
+      h = 540
+    image.width = scratch.width = w
+    image.height = scratch.height = h
+    const draw = scratch.getContext('2d', { willReadFrequently: true })
+    const gpu = await createGPU(image, assets, () => {
+      throw Error('Lost WebGPU device')
+    })
+    const readVolume = resizeWithVolume(gpu, image)
+    const f = new Flight()
+    f.camera = 'Pilot'
+    const data = f.frame(w / h, h, [1, 1, 1, 1]).frame
+    const capture = (clock, frame = data) => {
+      frame[23] = clock
+      gpu.draw(frame, null)
+      draw.drawImage(image, 0, 0)
+      return draw.getImageData(0, 0, w, h).data
+    }
+    function difference(a, b) {
+      let changed = 0,
+        sum = 0,
+        peak = 0
+      for (let i = 0; i < a.length; i += 4) {
+        const d = Math.abs(a[i] - b[i])
+        if (d > 5) changed++
+        sum += d
+        peak = Math.max(d, peak)
+      }
+      return { changed, mean: sum / (w * h), peak }
+    }
+    const a = capture(1)
+    const same = difference(a, capture(1))
+    for (let i = 1; i < 18; i++) {
+      data[23] = 1 + i / 30
+      gpu.draw(data, null)
+    }
+    const moving = difference(a, capture(1.6))
+    const boundary = difference(capture(5.19999), capture(5.20001))
+    // Exactly edge-on. Measure the projected thickness perpendicular to
+    // the disk, halfway across the shadow, away from the photon ring.
+    data.set([0, 0, 19.65], 0)
+    data.set([1, 0, 0], 4)
+    data.set([0, 1, 0], 8)
+    data.set([0, 0, -1], 12)
+    const edge = capture(2)
+    let band = 0
+    for (let y = h / 2 - 65; y < h / 2 + 65; y++) {
+      let sum = 0
+      for (let x = w / 2 - 28; x < w / 2 + 28; x++) sum += edge[4 * (x + w * y)]
+      if (sum / 56 > 105) band++
+    }
+    // Compare the same gas parcels at the same time. A screen-space
+    // gradient would fail when we turn the camera upside down.
+    function colorShift() {
+      const strength = data[22]
+      data[22] = 0
+      const neutral = capture(2)
+      data[22] = strength
+      const colored = capture(2)
+      const changes = [0, 0]
+      const counts = [0, 0]
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const i = 4 * (x + w * y)
+          if (neutral[i] < 90 || neutral[i] > 246) continue
+          const side = Number(x >= w / 2)
+          changes[side] += colored[i + 2] - neutral[i + 2] - (colored[i] - neutral[i])
+          counts[side]++
+        }
+      }
+      return changes.map((d, i) => d / counts[i])
+    }
+    const shift = colorShift()
+    data[4] = data[9] = -1
+    const rolled = colorShift()
+
+    // Aim a stationary pilot camera down through the outer gas. Only
+    // advance the material clock. Check both overlapping advection cycles
+    // at their resets, where an unblended field would jump.
+    data.set([0, 0.38, 9.2], 0)
+    data.set([1, 0, 0], 4)
+    data.set([0, 0, -1], 8)
+    data.set([0, -1, 0], 12)
+    const outer = [3.35, 4.2, 6.7, 7, 8.4, 14].map((t) => {
+      const start = capture(t - 0.10001)
+      for (let j = 1; j < 6; j++) {
+        data[23] = t - 0.10001 + j / 60
+        gpu.draw(data, null)
+      }
+      const before = capture(t - 0.00001)
+      const after = capture(t + 0.00001)
+      return { t, travel: difference(start, before).mean, reset: difference(before, after).mean }
+    })
+    const surf = await testSurf(f, w, h, capture, readVolume)
+    return { same, moving, boundary, band, shift, rolled, outer, surf }
+  })
+  console.log('Fixed camera, pixel differences', result)
+  assert.equal(result.same.changed, 0)
+  assert.ok(result.moving.changed > 2000)
+  assert.ok(result.boundary.mean < result.moving.mean * 0.1)
+  assert.ok(result.band >= 14, 'edge-on plasma has visible thickness')
+  assert.ok(result.shift[0] > 1 && result.shift[1] < -1, 'approaching gas blueshifts, receding gas reddens')
+  assert.ok(result.rolled[0] < -1 && result.rolled[1] > 1, 'color shift tracks the gas through a roll')
+  for (const { t, travel, reset } of result.outer) {
+    assert.ok(travel > 1, `Outer gas moves with a fixed camera at ${t}s`)
+    assert.ok(reset < travel * 0.1, `Outer gas stays continuous across ${t}s`)
+  }
+  assert.ok(result.surf.contrastRatio > 0.53, 'Disk Surf lost detail along the flow')
+  assert.ok(result.surf.parallax > 7, 'Disk Surf foreground lost depth under camera translation')
+  assert.ok(result.surf.maxTransmission < 0.01, 'Disk Surf midplane leaked the lower lensed arc')
+  assert.deepEqual(errors, [])
+  await page.close()
+  await testHandheld(browser, baseURL)
+} finally {
+  await browser?.close()
+  await vite.close()
+}
