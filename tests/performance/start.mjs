@@ -91,8 +91,58 @@ async function manual(page) {
   await keyboardStart(page)
 }
 
+// Hold the score module through a real speed change. An unlocked
+// AudioContext alone does not mean instruments are ready to play.
+async function takeOver(page, action, opening) {
+  if (action === 'steer') {
+    await page.keyboard.down('w')
+    await page.waitForFunction(() => document.body.dataset.mode === 'free', null, { timeout: 2000 })
+    await page.keyboard.up('w')
+  } else await page.keyboard.press('m')
+  await page.waitForFunction(value => document.querySelector('#radius').textContent !== value, opening, { timeout: 2000 })
+  assert.equal(await page.locator('#sound').getAttribute('aria-busy'), null)
+  await page.evaluate(() => window.releaseScore())
+}
+
+async function coldTour(page, action) {
+  const module = '**/src/music/score.ts*'
+  await page.route(module, async route => {
+    const response = await route.fetch()
+    const hold = 'await new Promise(resolve => { window.releaseScore = resolve })'
+    await route.fulfill({ response, body: hold + '\n' + await response.text() })
+  })
+  try {
+    await page.goto('/')
+    await welcome(page)
+    const radius = page.locator('#radius')
+    const opening = await radius.textContent()
+    await page.locator('#start').click()
+    await page.waitForFunction(() => window.releaseScore)
+    if (action) return await takeOver(page, action, opening)
+    await page.locator('#playback-speed').click()
+    await page.locator('#playback-speed').click()
+    assert.equal(await page.locator('#playback-speed').innerText(), '4×')
+    await page.evaluate(async () => {
+      for (let i = 0; i < 18; i++) await new Promise(requestAnimationFrame)
+    })
+    assert.equal(await radius.textContent(), opening, 'Tour skipped the first chord during loading')
+    assert.equal(await page.locator('#sound').getAttribute('aria-busy'), 'true')
+    await page.evaluate(() => window.releaseScore())
+    await page.waitForFunction(value => document.querySelector('#radius').textContent !== value, opening)
+    assert.equal(await page.locator('#sound').getAttribute('aria-busy'), null)
+    assert.equal(await page.evaluate(() => window.audio.context.state), 'running')
+  } finally {
+    await page.unroute(module)
+  }
+}
+
 export async function testStart(browser, baseURL) {
   const page = await browser.newPage({ baseURL, viewport: { width: 960, height: 640 } })
+  const score = new Set()
+  page.on('request', request => {
+    const path = new URL(request.url()).pathname
+    if (/\/music\/(score|journey|harmony)\.ts$/.test(path)) score.add(path)
+  })
   const errors = []
   page.on('pageerror', error => errors.push(error.message))
   try {
@@ -108,6 +158,7 @@ export async function testStart(browser, baseURL) {
     await page.waitForTimeout(310)
     assert.equal(await page.locator('#radius').textContent(), radius, 'dive started during instructions')
     await welcome(page)
+    assert.deepEqual([...score], [], 'Loaded the score before the launch gesture')
     await page.keyboard.press('Enter')
     await page.waitForFunction(() => window.audio.context?.state === 'running')
     assert.ok(await page.evaluate(() => window.audio.unlocked), 'Web Audio must start during the gesture')
@@ -118,6 +169,8 @@ export async function testStart(browser, baseURL) {
     await page.keyboard.press('m')
     await page.waitForFunction(() => window.audio.context.state === 'running')
     assert.equal(await page.evaluate(() => window.audio.contexts), 1)
+    assert.ok(score.has('/src/music/harmony.ts'), 'Missing harmony on sound start')
+    score.clear()
     await page.goto('/?view=start')
     await welcome(page)
     assert.match(await guide(page), /scroll to zoom/i, 'Start adjusts distance to the hole')
@@ -128,7 +181,11 @@ export async function testStart(browser, baseURL) {
     await page.getByRole('button', { name: 'Enable sound' }).waitFor()
     assert.equal(await page.locator('.modes [aria-pressed=true]').innerText(), 'Start')
     assert.equal(await page.evaluate(() => window.audio.contexts), 0)
+    assert.deepEqual([...score], [], 'Loaded the score on a muted launch')
     await manual(page)
+    await coldTour(page)
+    await coldTour(page, 'mute')
+    await coldTour(page, 'steer')
     assert.deepEqual(errors, [])
   } finally {
     await page.close()

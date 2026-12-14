@@ -1,6 +1,7 @@
 // Exercise the built application, including actual Auto resolution changes.
 // Separate submitted frames, GPU completion and display callbacks.
 // Run npm run build first. Use --tour for the full flight or set LEG_SECONDS for manual legs.
+// --tour --speed=4 uses the HUD and returns to real time for the song.
 import { FIRST_LIGHT } from '../../src/flight/descent.ts'
 import { HORIZON } from '../../src/flight/tour.ts'
 import { entrance, refrain } from '../../src/music/voice.ts'
@@ -16,6 +17,8 @@ const phone = options.includes('--phone')
 const gl = options.includes('--gl')
 const rounds = Number(process.env.CYCLES || 1)
 const guided = options.includes('--tour')
+const speed = Number(options.find(arg => arg.startsWith('--speed='))?.slice(8) ?? 1)
+if (![1, 2, 4].includes(speed) || (!guided && speed !== 1)) throw Error('Use --tour with --speed=1, 2 or 4')
 const journey = { firstLight: FIRST_LIGHT, arrival: entrance, end: entrance + refrain }
 const ms = 1000 * Number(process.env.LEG_SECONDS || 15)
 const portrait = { width: 390, height: 844 }
@@ -126,7 +129,11 @@ async function exercise(page) {
   }))
   console.log(JSON.stringify({ ...boot, isWebKit, phone, ms: guided ? undefined : ms }))
   if (!isWebKit || gl) assert.equal(boot.renderer, gl ? 'WebGL 2' : 'WebGPU')
-  await page.locator('#start').click()
+  // Exercise native activation on each input path, including the
+  // keyboard on headless WebKit with a scaled external display.
+  if (phone) await page.locator('#start').tap()
+  else if (isWebKit) await page.locator('#start').press('Enter')
+  else await page.locator('#start').click()
   if (guided) await fullTour(page)
   else await drive(page)
 }
@@ -134,9 +141,15 @@ async function exercise(page) {
 // Wait for the actual performance clock. Auto can shorten the opening,
 // and a slow display can stretch the trip beyond the written duration.
 async function fullTour(page) {
+  const button = page.locator('#playback-speed')
+  for (let at = 1; at < speed; at *= 2) {
+    if (phone) await button.tap()
+    else await button.press('Enter')
+  }
+  assert.equal(await button.innerText(), speed + '×')
   const limit = 2000 * (HORIZON + journey.end)
   const result = await page.evaluate(sample, { limit, journey })
-  await verify(page, 1, 'tour', result)
+  await verify(page, 1, 'tour', { speed, ...result })
   assert.ok(result.elapsed >= journey.end, 'Tour stopped before the end of the refrain')
   assert.equal(await page.locator('body').getAttribute('data-descent'), 'arrival')
   assert.equal(await page.locator('#sound').getAttribute('aria-label'), 'Mute sound')
