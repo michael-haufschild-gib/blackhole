@@ -1,6 +1,9 @@
 // Exercise the built application, including actual Auto resolution changes.
 // Separate submitted frames, GPU completion and display callbacks.
-// Run npm run build first. Set LEG_SECONDS for long runs.
+// Run npm run build first. Use --tour for the full flight or set LEG_SECONDS for manual legs.
+import { FIRST_LIGHT } from '../../src/flight/descent.ts'
+import { HORIZON } from '../../src/flight/tour.ts'
+import { entrance, refrain } from '../../src/music/voice.ts'
 import { sample, watchFrames } from './telemetry.mjs'
 import { chromium, webkit } from 'playwright-core'
 import { preview } from 'vite'
@@ -12,6 +15,8 @@ const retina = options.includes('--retina')
 const phone = options.includes('--phone')
 const gl = options.includes('--gl')
 const rounds = Number(process.env.CYCLES || 1)
+const guided = options.includes('--tour')
+const journey = { firstLight: FIRST_LIGHT, arrival: entrance, end: entrance + refrain }
 const ms = 1000 * Number(process.env.LEG_SECONDS || 15)
 const portrait = { width: 390, height: 844 }
 const landscape = { width: 844, height: 390 }
@@ -33,7 +38,7 @@ function install() {
 }
 
 // A reset clears all held controls. Engage the pilot only after changing
-// modes and use the actual touch stick for the mobile strafe.
+// modes and use the actual touch stick for the mobile turn.
 async function touchStick(page) {
   const session = await page.context().newCDPSession(page)
   const stick = page.locator('#stick')
@@ -53,21 +58,53 @@ async function steer(page, direction) {
   return () => page.keyboard.up(direction)
 }
 
+async function enter(page, name, key) {
+  if (phone && (name === 'tour' || name === 'free')) {
+    await page.locator('button[data-mode=' + name + ']').tap()
+    return
+  }
+  await page.keyboard.press(key)
+  if (name !== 'wide') return
+  // Retain a close gas-heavy pass independently of the tour's clock.
+  await page.keyboard.press('c')
+  await page.keyboard.press('c')
+  assert.equal(await page.locator('#camera').getAttribute('aria-label'), 'Wide')
+  await page.keyboard.down('w')
+  try {
+    await page.waitForFunction(() => Number(document.querySelector('#radius').textContent) < 9)
+  } finally {
+    await page.keyboard.up('w')
+  }
+}
+
+function steering(direction, result) {
+  const seconds = ms / 1000
+  if (direction === 'ArrowRight') {
+    assert.ok(result.orbit < -0.5 * seconds, 'Right look did not orbit in Start')
+  } else if (direction === 'a') {
+    // A and left stick rotate the pilot in place.
+    assert.ok(result.yaw > 0.4 * seconds, 'Left turn did not reach submitted Free Flight frames')
+    assert.ok(Math.abs(result.orbit) < 0.01, 'Turning at rest also moved the ship')
+  }
+}
+
 async function leg(page, cycle, name, key, size, direction) {
   if (size) await page.setViewportSize(size)
-  if (phone && (name === 'surf' || name === 'free'))
-    await page.locator('button[data-mode=' + name + ']').tap()
-  else await page.keyboard.press(key)
+  await enter(page, name, key)
   const release = direction && await steer(page, direction)
-  const result = await page.evaluate(sample, ms)
+  const result = await page.evaluate(sample, { limit: ms })
   if (release) await release()
+  await verify(page, cycle, name, result)
+  steering(direction, result)
+}
+
+async function verify(page, cycle, name, result) {
   console.log(JSON.stringify({ cycle, name, ...result }))
   assert.ok(result.submits > 0 && result.queue95 > 0, 'No rendered frames recorded in ' + name)
   if (phone || gl) assert.equal(result.tracing, 0, 'Unexpected Kerr tracing in ' + name)
   if (await page.locator('html[data-renderer=WebGPU]').count()) {
     assert.ok(result.queue95 <= 2, 'Excess GPU submissions waiting in ' + name)
   }
-  if (direction) assert.ok(result.turn < 0, 'Steering did not reach submitted frames in ' + name)
   assert.deepEqual(errors, [])
   assert.equal(await page.locator('#boot.error').count(), 0)
 }
@@ -87,17 +124,30 @@ async function exercise(page) {
     firstSubmission: window.firstDraw,
     bytes: performance.getEntriesByType('resource').reduce((s, r) => s + r.encodedBodySize, 0),
   }))
-  console.log(JSON.stringify({ ...boot, isWebKit, phone, ms }))
+  console.log(JSON.stringify({ ...boot, isWebKit, phone, ms: guided ? undefined : ms }))
   if (!isWebKit || gl) assert.equal(boot.renderer, gl ? 'WebGL 2' : 'WebGPU')
-  await drive(page)
+  await page.locator('#start').click()
+  if (guided) await fullTour(page)
+  else await drive(page)
+}
+
+// Wait for the actual performance clock. Auto can shorten the opening,
+// and a slow display can stretch the trip beyond the written duration.
+async function fullTour(page) {
+  const limit = 2000 * (HORIZON + journey.end)
+  const result = await page.evaluate(sample, { limit, journey })
+  await verify(page, 1, 'tour', result)
+  assert.ok(result.elapsed >= journey.end, 'Tour stopped before the end of the refrain')
+  assert.equal(await page.locator('body').getAttribute('data-descent'), 'arrival')
+  assert.equal(await page.locator('#sound').getAttribute('aria-label'), 'Mute sound')
 }
 
 async function drive(page) {
   for (let i = 1; i <= rounds; i++) {
-    await leg(page, i, 'orbit', 'r', viewport, 'ArrowRight')
-    await leg(page, i, 'surf', '3')
+    await leg(page, i, 'start', 'r', viewport, 'ArrowRight')
+    await leg(page, i, 'tour', '3')
     await leg(page, i, 'free', '2', phone ? landscape : null, 'a')
-    await leg(page, i, 'flyby', '4')
+    await leg(page, i, 'wide', 'r')
   }
 }
 

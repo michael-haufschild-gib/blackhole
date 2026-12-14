@@ -5,17 +5,27 @@ export function watchFrames() {
   window.startTrace = () => (trace = [])
   let cameraState
   let pending = 0
+  // Signed exterior phase becomes -0 on the first inward frame.
+  function exterior(data) {
+    return data[3] < 0 || Object.is(data[3], -0) ? 0 : -1
+  }
   function camera(data) {
     if (!(data instanceof Float32Array) || data.length < 40) return
     const canvas = document.getElementById('space')
     if (data[15] !== canvas.height || data[7] !== Math.fround(canvas.width / canvas.height)) return
+    const inside = data[32] < 0
     cameraState = {
-      position: [data[0], data[1], data[2]], height: data[15], spin: data[38], tracing: data[39],
+      elapsed: inside ? data[3] : exterior(data),
+      orbit: Math.atan2(data[0], data[2]),
+      yaw: Math.atan2(-data[12], -data[14]),
+      // The same slots carry chamber motion after the handoff.
+      height: data[15], spin: inside ? 0 : data[38], tracing: inside ? 0 : data[39],
     }
   }
   function frame(completed) {
     const start = performance.now()
     const entry = { start, pending: ++pending, ...cameraState }
+    cameraState = undefined
     trace.push(entry)
     entry.fence = completed.then(() => {
       entry.latency = performance.now() - start
@@ -52,10 +62,12 @@ export function watchFrames() {
     })
   }
   const proto = WebGL2RenderingContext.prototype
-  const { bindFramebuffer, drawArrays, bufferSubData } = proto
+  const { bindFramebuffer, drawArrays, clearBufferfv, bufferSubData } = proto
   let target = null
   proto.bufferSubData = function (...args) {
-    camera(args[2])
+    // The singer palette also starts with camera data, but reuses
+    // the chapter slot for its target format on COPY_WRITE_BUFFER.
+    if (args[0] === this.UNIFORM_BUFFER) camera(args[2])
     bufferSubData.apply(this, args)
   }
   proto.bindFramebuffer = function (kind, framebuffer) {
@@ -66,16 +78,22 @@ export function watchFrames() {
     drawArrays.apply(this, args)
     if (!target && cameraState) frame(complete(this))
   }
+  // In full shadow the clear itself is the frame.
+  proto.clearBufferfv = function (...args) {
+    clearBufferfv.apply(this, args)
+    if (!target && cameraState && args[0] === this.COLOR) frame(complete(this))
+  }
 }
 
-export async function sample(duration) {
+export async function sample({ limit, journey }) {
   const canvas = document.querySelector('#space')
   const times = []
   const sizes = []
   const start = await new Promise(requestAnimationFrame)
   const trace = window.startTrace()
   let last = start
-  while (last - start < duration) {
+  while (last - start < limit) {
+    if (journey && trace.at(-1)?.elapsed >= journey.end) break
     const now = await new Promise(requestAnimationFrame)
     times.push(now - last)
     const size = canvas.width + '×' + canvas.height
@@ -91,11 +109,33 @@ export async function sample(duration) {
     return +sorted[Math.ceil(values.length * p) - 1].toFixed(2)
   }
   const gaps = trace.slice(1).map((t, i) => t.start - trace[i].start)
-  const angles = trace.map(({ position: [x, , z] }) => Math.atan2(x, z))
-  const turn = angles.slice(1).reduce((sum, a, i) =>
-    sum + Math.atan2(Math.sin(a - angles[i]), Math.cos(a - angles[i])), 0)
+  // Attribute the interval spanning a transition to the new shot.
+  function chapters({ firstLight, arrival }) {
+    const split = time => trace.findIndex(t => t.elapsed >= time)
+    const bounds = [0, split(0), split(firstLight), split(arrival), trace.length]
+    return ['outside', 'crossing', 'inside', 'song'].map((name, i) => {
+      const begin = bounds[i], end = bounds[i+1]
+      if (begin < 0 || end <= begin + 1) throw Error('Missing Tour frames in ' + name)
+      const section = gaps.slice(Math.max(0, begin - 1), end - 1)
+      const span = section.reduce((total, gap) => total + gap, 0)
+      return {
+        name, at: +((trace[begin].start - trace[0].start) / 1000).toFixed(2),
+        fps: +(section.length * 1000 / span).toFixed(2), gap99: q(section, 0.99), worst: q(section, 1),
+        over25: section.filter(gap => gap > 25).length,
+      }
+    })
+  }
+  // A held turn can cross ±π several times in one leg.
+  function sweep(axis) {
+    let angle = 0
+    for (let i = 1; i < trace.length; i++) {
+      const step = trace[i][axis] - trace[i - 1][axis]
+      angle += Math.atan2(Math.sin(step), Math.cos(step))
+    }
+    return +angle.toFixed(4)
+  }
   return {
-    submits: trace.length, fps: rate(trace.length), turn: +turn.toFixed(4),
+    submits: trace.length, fps: rate(trace.length), orbit: sweep('orbit'), yaw: sweep('yaw'),
     gap95: q(gaps, 0.95), gap99: q(gaps, 0.99),
     queue95: q(trace.map(t => t.pending), 0.95),
     tracing: trace.filter(t => t.tracing > 0).length,
@@ -105,5 +145,7 @@ export async function sample(duration) {
     callbacks: times.length, rafHz: rate(times.length),
     median: q(times, 0.5), p95: q(times, 0.95), p99: q(times, 0.99), worst: q(times, 1),
     sizes,
+    chapters: journey && chapters(journey),
+    elapsed: trace.at(-1)?.elapsed,
   }
 }
