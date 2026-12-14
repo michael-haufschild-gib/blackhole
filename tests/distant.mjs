@@ -54,8 +54,8 @@ async function distant(compact) {
   }
 
   // Independently propagate the Schwarzschild ray to its first equatorial
-  // crossing. u = 1/r, u'' = 1.5 u² - u in orbital angle. Only incoming
-  // nodes at small azimuth are sampled, far from the pericenter.
+  // crossing. u = 1/r, u'' = 1.5 u² - u in orbital angle. This form
+  // follows the ray continuously through periapsis to the far limb.
   function nodeRadius(observer, b, phi) {
     const step = phi / 48
     let u = 1 / observer
@@ -168,8 +168,10 @@ async function distant(compact) {
     for (const view of views) rows.push(await measure(view, time))
   }
   buffer.destroy()
+  const { inflow } = await import('/tests/optics/inflow.mjs')
+  const bias = await inflow(gpu, targets, nodeRadius, canvas)
   const motion = opticalMotion(gpu, canvas, frameAt, nodeRadius)
-  return { rows, w, h, motion, transfer: await transmission(flight, gpu, targets) }
+  return { rows, w, h, motion, bias, transfer: await transmission(flight, gpu, targets) }
 }
 
 function summary(rows) {
@@ -268,8 +270,14 @@ try {
     contentType: 'text/html', body: '<!doctype html><link rel="icon" href="data:,">',
   }))
   await page.goto('/distant-test')
-  const { rows, w, h, transfer, motion } = await page.evaluate(distant, process.argv.includes('--phone'))
+  const { rows, w, h, transfer, motion, bias } = await page.evaluate(distant, process.argv.includes('--phone'))
   assert.deepEqual(errors, [])
+  console.log('Inner rim', bias)
+  assert.ok(Math.abs(bias.stops) < 0.5, 'Observer-aligned inner rim, exposure bias in stops = ' + bias.stops)
+  assert.ok(bias.infall > 0.5 && bias.infall > bias.circular + 0.25,
+    'Inner disk is not sliding inward with the falling gas')
+  assert.ok(bias.back.infall > 0.5 && bias.back.infall > bias.back.circular + 0.25,
+    'The far side of the lens lost the inward motion of the gas')
   const groups = Object.values(Object.groupBy(rows, r => r.observer + "/" + r.angle))
   const values = groups.map(summary)
   console.log('Disk integral', w, h, 'Transmission T, linear luminance Y. Opaque T < .25, lit Y > .25.')

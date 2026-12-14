@@ -185,7 +185,10 @@ fn particulate(p:Sample,visibility:f32) -> vec4f {
   let ridge = 1.53-10.6*abs(cell.z+0.43*eddy.z+0.22*fine.z);
   let pressure = 5.35*folds.y+2.11*folds.w+mix(ridge,3.47*folds.z,0.32+0.68*p.origin.x);
   let radius = dot(shape.xy,shape.xy);
-  let wake = 6.13*radius-along*(3.46*along-0.93);
+  // Entrain the expanding gas along its projected velocity. Keep the
+  // diffuse unresolved image around the far rim of the lens.
+  let torn = detached()*(1.0-p.origin.x);
+  let wake = 6.13*radius-along*(3.46*along-0.93)+torn*(2.21*radius-3.48*along*along);
   let density = exp2(clamp(pressure-1.08,-5.0,2.62)-wake);
   let flux = p.light.x*visibility*density*(1.0-smoothstep(0.34,1.0,radius));
   let glow = 1.0-exp2(-0.88*flux);
@@ -197,5 +200,7 @@ fn particulate(p:Sample,visibility:f32) -> vec4f {
   let blue = vec3f(0.27,1.17,3.35);
   let warm = mix(red,gold,smoothstep(-1.47,2.87,heat));
   let light = mix(warm,blue,smoothstep(1.98,3.66,heat+2.73*(p.light.y-0.42)));
-  return vec4f(exp2(clamp(heat,-4.2,3.87))*light*glow,opacity);
+  // Dilute, cooling spray lets the disk show through between crests.
+  let cover = opacity*(1.0-0.42*torn*(1.0-smoothstep(-0.42,1.53,heat)));
+  return vec4f(exp2(clamp(heat,-4.2,3.87))*light*glow,cover);
 }

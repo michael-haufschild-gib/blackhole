@@ -65,6 +65,17 @@ export function limb(gpu, canvas) {
       if (pose === 'tilted') measure('ridge', [0.444, 0.471, 0.652, 0.57])
     }
   }
+  // The upper return during the late bank spans several radial
+  // cells per pixel. Meter a half-pixel move across the bright lanes
+  // as well as along them. The thin critical ring is also in shot.
+  const clock = 108.668831
+  const bank = fixedPose('overhead', clock, w, h, [0.35, 1.7, 1.3, 1.5, 1])
+  bank[33] = 0.880565
+  const focus = [0.643, 0.057, 0.894, 0.19]
+  const held = read(bank)
+  const info = analyze(held, read(pan(bank, false)), read(pan(bank, true)), w, h, focus)
+  const move = halfStep(held, read(pan(bank, false, 0.5)), read(pan(bank, true, 0.5)), w, h, focus)
+  rows.push({ pose: 'overhead', time: clock, ...info, ...move })
   // First return of the disk spine, a few pixels left of the ring.
   // Evaluate with the star out of the way. A fixed impact cutoff can
   // extinguish the whole upper tip even when it spans several pixels.

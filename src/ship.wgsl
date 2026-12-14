@@ -68,6 +68,52 @@ fn reflectionLight(ray:vec3f) -> vec3f {
   return total*weight/(3.0+0.62*total.r);
 }
 
+// The opposite bank of modules can eclipse the bright annulus. Trace
+// through their mean radius in hull space. The source spans a large
+// angle, so the penumbra grows with the distance to the other side.
+fn shellShade(p: vec3f, light: vec3f) -> f32 {
+  let slope = max(0.001,dot(light.xy,light.xy));
+  let away = dot(light.xy,p.xy);
+  let chord = away*away-slope*(dot(p.xy,p.xy)-0.65);
+  let run = (sqrt(max(0.0,chord))-away)/slope;
+  let height = abs(p.z + max(0.0,run)*light.z);
+  let penumbra = 0.051+0.19*max(0.0,run);
+  let overlap = 1.0-smoothstep(0.173-penumbra,0.173+penumbra,height);
+  return 1.0-0.93*overlap*smoothstep(0.0,0.047,chord)*smoothstep(0.04,0.34,run);
+}
+
+// Inside the hot annulus the nearest gas lies *outside* our orbit.
+// Reconstruct that side of the light source beyond the screen.
+// All distances are ratios of the observer's orbital radius.
+fn ringLight(p: vec3f, n: vec3f, reflected: vec3f, paint: vec3f, metal: f32, fresnel: f32) -> vec3f {
+  let inward = ship.sun.xyz;
+  let pole = ship.disk.xyz;
+  let height = -dot(inward,pole);
+  let range = ship.motion.x;
+  let strength = smoothstep(1.64,2.18,range)*(1.0-smoothstep(2.31,2.97,range))
+               * smoothstep(0.046,0.27,abs(height));
+  if (strength<=0.0) {return vec3f(0.0);}
+  let tangent = cross(inward,pole);
+  let radial = inward + height*pole;
+  let closest = inward - radial * (0.62*range*inverseSqrt(0.015+dot(radial,radial)));
+  let center = normalize(closest);
+  let exposure = shellShade(p,center);
+  let incidence = clamp(0.26+0.74*dot(n,center),0.0,1.0);
+  let side = clamp(0.21+0.79*dot(n,normalize(closest+0.61*tangent)),0.0,1.0);
+  let bounce = incidence*incidence + 0.49*side*side;
+  // Trace the reflected direction to the disk plane, keeping the
+  // upper and lower faces reciprocal. The bright edge breaks on
+  // the bevels as the pressure shells turn through the light.
+  let down = -sign(height)*dot(reflected,pole);
+  let hit = reflected*(abs(height)/max(0.03,down))-inward;
+  let radius = length(hit)/range;
+  let annulus = smoothstep(0.34,0.57,radius)*(1.0-smoothstep(0.63,1.84,radius));
+  let band = smoothstep(0.0,0.21,down)*annulus*(0.85+0.53*dot(reflected,tangent));
+  let glint = metal*(0.37+2.65*fresnel)*band;
+  let ember = vec3f(1.0,0.538,0.286);
+  return strength*ship.sun.w*ember*(paint*1.88*bounce*exposure + glint*(0.3+0.7*exposure));
+}
+
 @fragment fn fs(s: Surface) -> @location(0) vec4f {
   // Corrugations in the pressure jackets catch the rotating strips
   // of disk light. Filter out ribs as they approach a pixel in width.
@@ -78,8 +124,16 @@ fn reflectionLight(ray:vec3f) -> vec3f {
   let panels = aa*cos(ridges.yzx*0.65+0.23*pleat);
   let normal = normalize(s.normal);
   let ceramic = smoothstep(0.12,0.66,s.paint.g);
-  let n = normalize(normal+0.041*ceramic*(pleat+0.54*panels));
-  let finish = exp2(0.18*ceramic*dot(panels,vec3f(0.76,1.32,0.9)));
+  let n = normalize(normal+0.053*ceramic*(pleat+0.54*panels));
+  // Filter narrow joints on the shuttle over a pixel footprint.
+  // Leave the pressure shells to their wider corrugations.
+  let radius = length(p3.xy);
+  let plates = vec3f(14.0,13.0,9.0)*p3+vec3f(0.18,0.21,0.48);
+  let width = max(fwidth(plates),vec3f(0.012));
+  let dist = abs(fract(plates+0.5)-0.5);
+  let grooves = clamp((0.042-dist)/width+0.5,vec3f(0.0),min(vec3f(1.0),0.084/width));
+  let mask = dot(grooves,1.0-normal*normal)*(1.0-smoothstep(0.27,0.54,radius));
+  let finish = (1.0-0.76*ceramic*min(0.95,mask))*exp2(0.24*ceramic*dot(panels,vec3f(0.76,1.32,0.9)));
   let v = normalize(ship.eye.xyz - s.point);
   let l = ship.sun.xyz;
   let r = reflect(-v, n);
@@ -117,7 +171,6 @@ fn reflectionLight(ray:vec3f) -> vec3f {
 
   // The hub masks light on the roots of the spokes, the wheel shades its
   // inward-facing decks and the gaps underneath the docking hardware.
-  let radius = length(s.point.xy);
   let hub = smoothstep(0.085, 0.42, radius + 0.7*s.point.z);
   let wheel = smoothstep(0.5, 0.685, radius);
   let deck = smoothstep(0.79, 1.08, radius + 0.88*abs(s.point.z));
@@ -128,6 +181,8 @@ fn reflectionLight(ray:vec3f) -> vec3f {
   let polished = mix(0.14,1.0,smoothstep(0.05,0.3,s.paint.g));
   color += reflectionLight(ray)*occlusion*(0.27+0.83*polished+1.21*edge)*2.2;
 
+  color += ringLight(s.point,n,r,s.paint,metal,edge)*occlusion*finish;
+
   // Fold into one quadrant to light all four drive clusters in object space.
   // Keep the central shuttle's engines at idle until a boost is requested.
   let thrust = ship.motion.y + 2.1 * ship.motion.z;
@@ -137,8 +192,9 @@ fn reflectionLight(ray:vec3f) -> vec3f {
   let cluster = vec3f(min(p.x,p.y), max(p.x,p.y) - 0.818, s.point.z - 0.27);
   let jet = vec3f(p.x - 0.161, p.y, s.point.z - 0.382);
   let spill = exp(-183.0*dot(cluster,cluster))*drive + exp(-115.0*dot(jet,jet))*shuttle;
-  color += vec3f(0.003, 0.036, 0.15) * 0.43 * spill;
-  let lightPower = select(0.09 + backlight*1.0, mix(shuttle,drive,wheel), s.emission.b > 2.0);
+  color += vec3f(0.009, 0.144, 0.58)*spill;
+  let windows = (0.09 + backlight)*(1.0+12.5*smoothstep(83.0,170.0,ship.pixels));
+  let lightPower = select(windows, mix(shuttle,drive,wheel), s.emission.b>2.0);
   // Preserve the cool drive cores above the disk, even when the hull is
   // in silhouette. Avoid attenuating the self-luminous engine nozzles.
   color *= (1.0-0.94*ship.eye.w)*(1.0-0.84*surf);
@@ -146,7 +202,7 @@ fn reflectionLight(ray:vec3f) -> vec3f {
   let topJet = cluster.xy-vec2f(0.052,0.03);
   let lowJet = cluster.xy+vec2f(0.0,0.06);
   let nozzle = min(dot(topJet,topJet),dot(lowJet,lowJet));
-  let ignition = 0.031 + 2.5*exp2(-13300.0*nozzle);
+  let ignition = 0.014 + 4.8*exp2(-9200.0*nozzle);
   let point = 1.0-smoothstep(24.0,59.0,ship.clip[3].w);
   let aperture = mix(1.0,ignition,point*wheel*step(2.0,s.emission.b));
   let blend = unresolved(ship.pixels,7.6/ship.motion.x);

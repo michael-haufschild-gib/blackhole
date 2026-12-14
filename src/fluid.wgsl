@@ -37,9 +37,9 @@ fn replenish(angle:f32,r:f32,omega:f32,epoch:f32,age:f32) -> vec4f {
   let time = f.clock.x;
   let dt = f.clock.y*60.0;
   let surge = f.clock.z;
-  let r = 2.44*exp(1.89*uv.y);
+  let r = 2.44*exp(LOG_RADIUS*uv.y);
   let angle = uv.x*TAU;
-  let omega = 2.81 / (r*sqrt(r));
+  let omega = ORBIT_RATE / (r*sqrt(r));
   let arm = pressureArm(angle,r,time);
   let wave = pressureWave(angle,r,time);
   let pressureFront = exp2(11.0*(cos(arm)-1.0));
@@ -57,7 +57,7 @@ fn replenish(angle:f32,r:f32,omega:f32,epoch:f32,age:f32) -> vec4f {
   }
 
   // Backtrace a characteristic with a midpoint velocity estimate.
-  let sink = 0.03+0.65*(1.0-smoothstep(2.52,3.63,r));
+  let sink = inflow(r);
   // Residual velocity is in reference-grid cells per tick at either resolution.
   let scale = 1.0/(1024.0*CELL.x);
   let bulk = vec2f(omega*1024.0/(60.0*TAU),-sink);

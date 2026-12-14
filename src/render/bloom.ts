@@ -7,7 +7,7 @@ export const levels = 6
 // Keep the downsampled mean in alpha for the local contrast filter.
 export function scatter(w: number, h: number): [number, number, number, number] {
   const r = smooth(clamp((Math.min(w, h) - 4) / 22, 0, 1))
-  return [0.563 + r * 0.274, 0.599 + r * 0.256, 0.619 + r * 0.243, 0]
+  return [0.563 + r * 0.281, 0.599 + r * 0.263, 0.619 + r * 0.250, 0]
 }
 
 export const blend: GPUBlendComponent = { srcFactor: 'constant', dstFactor: 'one-minus-constant' }

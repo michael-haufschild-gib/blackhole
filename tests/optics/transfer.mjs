@@ -9,7 +9,7 @@ export function whiteSky() {
   return c.transferToImageBitmap()
 }
 
-async function centerLight(device, texture) {
+export async function centerLight(device, texture) {
   const width = 64, height = 32
   const bytesPerRow = width * 8
   const origin = [Math.floor((texture.width - width) / 2), Math.floor((texture.height - height) / 2)]

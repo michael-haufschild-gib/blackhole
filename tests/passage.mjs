@@ -93,31 +93,41 @@ async function passage(compact) {
   buffer.destroy()
   const { strandCover } = await import('/tests/optics/strands.mjs')
   seek(flight, start + 1, 24)
-  const layers = await strandCover(gpu, scene, device, flight)
+  const { layers, star } = await strandCover(gpu, scene, device, flight, compact)
   const { cover, deck } = await hullCover(gpu, canvas, flight, near, device, sampleHull)
   // Read scene alpha before the steering probes resize and release it.
   const departure = await pullback(flight, gpu, scene, device)
   const { continuity } = await import('/tests/optics/continuity.mjs')
   const { curtains } = await import('/tests/optics/curtain.mjs')
+  const { skim } = await import('/tests/optics/skim.mjs')
   const { approach } = await import('/tests/optics/approach.mjs')
   const { flicker } = await import('/tests/optics/flicker.mjs')
   const { lookaround } = await import('/tests/optics/lookaround.mjs')
   const { sky } = await import('/tests/optics/sky.mjs')
   const { limb, returningLight } = await import('/tests/optics/limb.mjs')
   const { checkProjection } = await import('/tests/optics/projection.mjs')
+  const { checkTransition, equator } = await import('/tests/optics/kerr.mjs')
+  const crossings = await equator(gpu, scene, device)
   if (!compact) {
-    const { checkTransition } = await import('/tests/optics/kerr.mjs')
+    // The close turn can exceed the usual half-height crop on an
+    // ultrawide display. Check the resolved alpha, not just the matrix.
+    canvas.width = 1024
+    canvas.height = 288
+    const wide = captureVolumes(gpu, canvas)
+    departure.push(...await pullback(flight, gpu, wide.scene, device, 94))
     checkTransition(gpu, canvas)
   }
   return {
-    start, rows: results, cover, deck, layers, shifted: continuity(gpu, canvas), sheets: curtains(gpu, canvas),
+    start, rows: results, cover, deck, layers, star, shifted: continuity(gpu, canvas), sheets: curtains(gpu, canvas),
     approach: approach(gpu, canvas),
+    skim: skim(gpu, canvas, compact),
     motion: flicker(gpu, canvas),
     down: lookaround(gpu, canvas),
     projection: await checkProjection(device, compact),
     sky: sky(gpu, canvas),
     limb: limb(gpu, canvas),
     light: returningLight(gpu, canvas),
+    equator: crossings,
     pullback: departure,
   }
 }
@@ -189,12 +199,23 @@ try {
   const result = await page.evaluate(passage, process.argv.includes('--phone'))
   const { rows, cover, deck, layers, shifted, sheets, motion, down, projection } = result
   assert.deepEqual(errors, [])
+  console.table(result.equator)
+  for (const { lens, below, plane, above } of result.equator) {
+    const dimmest = Math.min(below, plane, above)
+    assert.ok(dimmest > 0.15, 'Missing bright return inside the clearing with ' + lens)
+    assert.ok(dimmest > 0.9 * Math.max(below, plane, above), 'Return flashes across the equator with ' + lens)
+  }
   console.table(result.sky)
   assert.ok(result.sky.every(row => row.points >= 12 && row.streaks <= row.points * 0.1),
     'Unresolved stars smeared or vanished along the lensed limb')
   console.table(result.limb)
   for (const row of result.limb) {
     const where = ' on the ' + row.pose + ' arc at t=' + row.time
+    if (row.pose === 'overhead') {
+      assert.ok(row.spikes < 0.033 && row.half < 1.95, 'Shimmer in the compressed annulus' + where)
+      assert.ok(row.light > 29 && row.detail + row.across > 24, 'Lost compressed annulus' + where)
+      continue
+    }
     if (row.pose === 'secondary') {
       assert.ok(row.detail > 42 && row.across > 27 && row.error < 0.031, 'Clipped or flickering return image' + where)
       continue
@@ -210,12 +231,20 @@ try {
     assert.ok(inside < 30, 'Light spilled into the shadow' + where)
   }
   checkCover(cover)
-  for (const {tick, span, expected} of result.pullback) {
+  for (const {tick, span, expected, light} of result.pullback) {
     assert.ok(Math.abs(span-expected) <= 2 + 0.12*expected,
       `Hull clipped at tour frame ${tick}, expected ${expected} px, got ${span} px`)
+    if (!light) continue
+    const { lamp, warm, unlit, bright, drives } = light
+    assert.ok(drives > 10, 'Lost the drive cores in the bank')
+    if (lamp) {
+      assert.ok(warm > 0.31 && unlit > 0.025 && bright < 0.04,
+        'Reflected disk light lost on the stern at ' + tick + ' ' + JSON.stringify(light))
+    } else assert.ok(warm < 0.03, 'Disk still reflected when switched off')
   }
   console.table(projection)
-  for (const {time, yaw, total, ratio, blue, quiet} of projection) {
+  for (const {time, yaw, total, ratio, blue, quiet, drift} of projection) {
+    assert.ok(drift < 0.05, 'Plasma core follows triangle diagonals at ' + time + 's, relative drift=' + drift)
     if (quiet !== undefined) assert.ok(blue > 1.28 * quiet, 'Lost the moving front at t=' + time)
     assert.ok(total > 1 && ratio < 0.0001, `Plasma strip folded over at yaw ${yaw}°, t=${time}. Inverted fraction ${ratio}`)
   }
@@ -226,10 +255,27 @@ try {
   for (const row of deck) {
     assert.ok(row.side ? row.T > 0.7 : row.T < 0.6, 'Incorrect optical depth looking down at t=' + row.time + ', side=' + row.side)
   }
+  if (!process.argv.includes('--phone')) {
+    console.table(result.star)
+    assert.ok(result.star.length && result.star.every(row => row.shade > 0 && row.foregroundError < 0.01),
+      'Star obscured glowing foreground gas')
+    const opposite = result.star.filter(row => row.reverseFlux !== undefined)
+    assert.ok(opposite.length && opposite.every(row => row.reverseFlux > 1 && row.dimmed < 0.02 * row.shade),
+      'The star on the other side of the disk obscured its light')
+  }
   console.table(layers)
   assert.ok(layers.some(row => row.clear > 1), 'Missing coronal strand emission')
   assert.ok(layers.every(row => row.blocked === 0), 'Foreground gas failed to hide distant coronal strands')
-  // Overlapping triangle strips add in half precision. Different tile
+  assert.ok(layers.some(row => row.shade > 12), 'Disk passes through dense strands unchanged')
+  assert.ok(layers.every(row => row.shade > 0 && row.foregroundError < 0.01), 'Strands obscured glowing foreground gas')
+  assert.ok(layers.every(row => row.dimmed < 0.02 * row.shade), 'Arcs obscured emitting gas just past the hull')
+  const total = key => layers.reduce((sum, row) => sum + row[key], 0)
+  assert.ok(total('inner') < 0.1 * total('clear'), 'Coronal light leaked through opaque gas beyond the hull')
+  assert.ok(total('middle') > total('inner') && total('middle') < total('clear'),
+    'Intervening gas must hide distant strands while preserving closer ones')
+  assert.ok(total('measured') > total('inner') && total('measured') < 0.99 * total('nearOnly'),
+    'Missing partial absorption of coronal strands by the live gas beyond the hull')
+  // Overlapping triangle strips blend in half precision. Different tile
   // execution orders can round a few pixels differently between draws.
   assert.ok(layers.every(row => Math.abs(row.free - row.clear) <= 0.00005 * row.clear),
     'Near-disk blend changed emission in a fixed gas column')
@@ -238,6 +284,18 @@ try {
   assert.ok(average < 0.18, 'Vertical sheets visible along the orbital flow at 7.6 Rs, correlation=' + average)
   assert.ok(sheets.every(row => row.contrast > 16), 'Missing small-scale contrast in the outer disk')
   assert.ok(sheets.every(row => row.error < 0.25), 'Plasma shimmers during pan along the disk at 7.6 Rs')
+  console.table(result.skim)
+  const pulses = result.skim.filter(x => x.blue !== undefined)
+  assert.equal(pulses.length, process.argv.includes('--phone') ? 1 : 2)
+  for (const row of pulses) {
+    assert.ok(row.blue > 0.025, 'Blue crest lost against the sky at ' + row.t + 's, fraction=' + row.blue)
+  }
+  for (const { t, resolved, peak, crest, motion } of result.skim) {
+    assert.ok(resolved > 0.35, 'Blurred gas at ' + t + 's, detailed fraction=' + resolved)
+    assert.ok(crest < 0.004, 'Plasma flash above ship at ' + t + 's, fraction=' + crest)
+    assert.ok(peak < 0.006, 'Single-frame flashes during skim at ' + t + 's, fraction=' + peak)
+    assert.ok(motion > 1.3, 'Frozen gas during skim at ' + t + 's')
+  }
   console.table(result.approach)
   for (const { upper, radius, flashes, peak, detail, motion } of result.approach) {
     const where = ' on approach at ' + radius + ' Rs'

@@ -28,6 +28,8 @@ async function measure() {
   assets.sky.close()
   assets.plasma.close()
   engine.resize(w, h, 'Auto')
+  const { checkGLHull } = await import('/tests/optics/occlusion.mjs')
+  checkGLHull(canvas, engine)
   await engine.prepare('descent')
   const gl = canvas.getContext('webgl2')
   const draw = gl.drawArraysInstanced.bind(gl)

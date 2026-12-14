@@ -1,5 +1,7 @@
 import { Lens } from '../../src/render/lens.ts'
+import { basis } from '../../src/flight/geometry.ts'
 import { fixedPose } from './poses.mjs'
+import { centerLight } from './transfer.mjs'
 import scene from '../../src/space.wgsl?raw'
 import solver from '../../src/shaders/kerr.wgsl?raw'
 
@@ -149,4 +151,28 @@ export function checkTransition(gpu, canvas) {
     }
     for (const spin of [0.6, 0.999]) verifyTransition(render, pose, spin)
   }
+}
+
+// Inside the clearing an upward ray gains an empty crossing at the
+// observer when we dip below the plane. The bright return near phi=pi
+// must survive the change of crossing order. Hold gas and aim fixed.
+export async function equator(gpu, scene, device) {
+  const { width, height } = scene
+  const { right, up, front } = basis(0, -1.2, 0)
+  const frame = new Float32Array(36)
+  // Match the angular width of the 64 x 32 HDR patch on both layouts.
+  frame.set([0, 0, 2.1, 0, ...right, width / height, ...up, height / 2400, ...front, height])
+  frame.set([0.35, 1.7, 1.3, 0, 0, 0, 1], 16)
+  const rows = []
+  for (const weight of gpu.canTrace ? [0, 1] : [0]) {
+    const light = []
+    for (const y of [-0.000021, 0, 0.000021]) {
+      frame[1] = y
+      gpu.draw(frame, null, 0.6, weight)
+      light.push(await centerLight(device, scene))
+    }
+    const [below, plane, above] = light
+    rows.push({ lens: weight ? 'Kerr' : 'atlas', below, plane, above })
+  }
+  return rows
 }

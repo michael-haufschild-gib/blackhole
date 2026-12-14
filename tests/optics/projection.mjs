@@ -8,8 +8,10 @@ import { strandCount, strandStart, strandVertices } from '../../src/render/flow.
 // from each winding separately, with every strand excited.
 const winding = `
 @fragment fn probe(s:Strand, @builtin(front_facing) inverted:bool) -> @location(0) vec4f {
-  let light = s.light*(1.0-smoothstep(0.57,1.0,abs(s.params.x)));
-  return select(vec4f(light.r,0.0,light.b,0.0),vec4f(0.0,light.r,light.b,0.0),inverted);
+  let w = crossSection(s);
+  let light = s.light*(1.0-smoothstep(0.57,1.0,abs(w)));
+  let core = light.r*exp2(-96.0*w*w);
+  return select(vec4f(light.r,0.0,light.b,core),vec4f(0.0,light.r,light.b,core),inverted);
 }`
 
 export async function checkProjection(device, compact) {
@@ -21,7 +23,7 @@ export async function checkProjection(device, compact) {
     layout: 'auto',
     vertex: { module, entryPoint: 'vs' },
     fragment: { module, entryPoint: 'probe', targets: [{ format, blend: { color: add, alpha: add } }] },
-    primitive: { topology: 'triangle-strip' },
+    primitive: { topology: 'triangle-strip', stripIndexFormat: 'uint16' },
   })
   const field = device.createTexture({
     size: [1, 1],
@@ -44,13 +46,18 @@ export async function checkProjection(device, compact) {
     usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
   })
   const bytesPerRow = size[0] * 8
+  const plane = bytesPerRow * size[1]
   const buffer = device.createBuffer({
-    size: bytesPerRow * size[1],
+    size: 2 * plane,
     usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
   })
-  async function draw(data) {
-    device.queue.writeBuffer(frame, 0, data)
-    const encoder = device.createCommandEncoder()
+  // Swap each pair of edges. The same surface is now tessellated
+  // along the opposite diagonal. The hot core should stay in place.
+  const edges = new Uint16Array(strandVertices)
+  for (let i = 0; i < edges.length; i++) edges[i] = i ^ 1
+  const index = device.createBuffer({ size: edges.byteLength, usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST })
+  device.queue.writeBuffer(index, 0, edges)
+  function render(encoder, instances, offset) {
     const pass = encoder.beginRenderPass({
       colorAttachments: [
         { view: texture.createView(), clearValue: [0, 0, 0, 0], loadOp: 'clear', storeOp: 'store' },
@@ -58,23 +65,38 @@ export async function checkProjection(device, compact) {
     })
     pass.setPipeline(pipeline)
     pass.setBindGroup(0, group)
-    const instances = strandCount(data, compact)
-    pass.draw(strandVertices, instances, strandStart(instances, compact))
+    const first = strandStart(instances, compact)
+    if (offset) {
+      pass.setIndexBuffer(index, 'uint16')
+      pass.drawIndexed(strandVertices, instances, 0, first)
+    } else pass.draw(strandVertices, instances, first)
     pass.end()
-    encoder.copyTextureToBuffer({ texture }, { buffer, bytesPerRow }, size)
+    encoder.copyTextureToBuffer({ texture }, { buffer, bytesPerRow, offset }, size)
+  }
+
+  async function draw(data) {
+    device.queue.writeBuffer(frame, 0, data)
+    const encoder = device.createCommandEncoder()
+    const instances = strandCount(data, compact)
+    render(encoder, instances, 0)
+    render(encoder, instances, plane)
     device.queue.submit([encoder.finish()])
     await buffer.mapAsync(GPUMapMode.READ)
     const pixels = new Float16Array(buffer.getMappedRange())
+    const next = pixels.length / 2
+    let sum = 0, drift = 0
     let total = 0,
       folded = 0,
       blue = 0
-    for (let i = 0; i < pixels.length; i += 4) {
+    for (let i = 0; i < next; i += 4) {
       total += pixels[i]
       folded += pixels[i + 1]
       blue += pixels[i + 2]
+      sum += pixels[i + 3]
+      drift += Math.abs(pixels[i + 3] - pixels[next + i + 3])
     }
     buffer.unmap()
-    return { total, folded, ratio: folded / total, blue }
+    return { total, folded, ratio: folded / total, blue, drift: drift / sum }
   }
 
   const rows = []
@@ -107,6 +129,6 @@ export async function checkProjection(device, compact) {
     }
     return rows
   } finally {
-    for (const resource of [texture, field, frame, buffer]) resource.destroy()
+    for (const resource of [texture, field, frame, buffer, index]) resource.destroy()
   }
 }

@@ -111,6 +111,17 @@ fn convection(p:vec3f,lod:f32) -> vec4f {
   return textureSampleLevel(vapor,linearRepeat,p,lod)-vec4f(0.5);
 }
 
+// Once the center is free, the folds lose pressure support together
+// over the same expansion interval as the last material section.
+fn detached() -> f32 {
+  return smoothstep(f.shear.x,f.shear.x+5.2,f.look.x);
+}
+
+// The envelope shock compresses the still-dense roots of both arms.
+// The tips are already too far downstream to feel the full impulse.
+fn compressionAt(q:f32) -> f32 {
+  return smoothstep(0.008,0.29,f.contact.z)*(1.0-smoothstep(0.32,0.64,abs(q)));
+}
 
 fn emptySample() -> Sample {
   return Sample(vec4f(0.0,0.0,0.0,1.0),vec4f(0.0),vec3f(0.0),vec3f(0.0),vec4f(0.0));
@@ -170,7 +181,10 @@ fn strand(j:u32,seed:vec3f,layer:f32) -> vec4f {
   // tightly bound orbit below it. Evolve at the local angular rate
   // until the disk has captured the layer.
   let arc = -f.shear.z*(2.0/3.0)*age*inverseSqrt(mean*mean*mean);
-  let flex = sin(arc+1.7*q);
+  // Slip between neighboring orbits also turns the gas around the
+  // stream. The outside of the curl trails the compressed inner edge.
+  let slip = detached()*(0.87*fold-3.3*mean*lag);
+  let flex = sin(arc+1.7*q+0.39*slip);
   let settle = (0.24-0.22*q)*sin(arc);
   let lift = free*(0.82*abs(q)*flex-settle);
   let disperse = 0.48+0.52*smoothstep(6.0,25.0,t);
@@ -188,13 +202,17 @@ fn strand(j:u32,seed:vec3f,layer:f32) -> vec4f {
   // A freed sheet rolls around its spine as it loses pressure.
   // Each cross-section turns at its own orbital rate. Shear
   // flattens the curl again as the gas returns.
-  let spin = 1.46*arc+9.7*q+0.63*flex+0.66*seed.y;
+  let spin = 1.46*arc+9.7*q+0.63*flex+0.66*seed.y+slip;
   let curl = 0.91*smoothstep(18.7,27.4,t)*(1.0-smoothstep(38.4,42.0,t));
-  let roll = sheet*curl;
-  let spread = sheet+roll*(1.41*cos(spin)-1.0);
+  // The dense interior holds close to the original orbit as the
+  // lighter skin is carried off. Only the latter rolls over in full.
+  let bound = compressionAt(q)*(1.0-0.57*seed.z);
+  let roll = sheet*curl*(1.0-0.68*bound);
+  let spread = sheet*(1.0-curl)+roll*1.41*cos(spin);
   let path = plane+polar*roll*(1.04*sin(spin)+0.41*fold);
+  let crest = (0.91-0.32*bound)*gust+(1.7-1.65*bound)*radius*free*flex;
   let height = wave*lifted+radius*lift+disperse*(loft+spread)
-              +fan*(1.73*loft+0.31*sheet+gust)+0.91*gust*curl+1.7*radius*free*flex*curl;
+              +fan*(1.73*loft+0.31*sheet+gust)+crest*curl;
   let y = (p.y+f.impact.w*height)*(1.0-0.21*skin)*carried;
   return vec4f(path.x,y,path.y,gap);
 }
@@ -280,19 +298,29 @@ fn filament(v:u32,id:u32,rear:bool) -> Sample {
   let fall = 1.0+0.23*seed.y-0.15*seed.z;
   let fresh = 1.0-smoothstep(12.0,32.0,t);
   let flare = 1.22+0.61*fresh+0.43*rise+0.56*f.look.w+0.26*front+0.56*surge;
-  let weight = select(0.099+0.625*(1.0-seed.z),0.22,broad);
+  // Redistribute mass from the narrow threads to the lagging veil
+  // during compression. Its wider profile carries part of the flux.
+  let pulse = compressionAt(q);
+  let weight = select(0.099+0.625*(1.0-seed.z),0.22,broad)*(1.0+pulse*select(-0.17,0.41,broad));
   let nucleus = exp2(-28.0*q*q)*(0.48+0.72*ridge)*f.remnant.w;
   let clumping = 0.5+0.5*sin(32.3*q+3.14*seed.z+sin(14.3*q-0.51*t)*3.6);
   let phase = (0.11+0.94*clumping*clumping)*separated+0.19*nucleus;
+  // As each fold unwinds, replace the original standing waves by
+  // their mean column. Gas drawn out faster than its parent section
+  // thins, leaving the brightest compression at the roots of the curl.
+  let strain = 1024.0*dot(chord,chord)/(0.81+stretch*stretch);
+  let columnMass = (0.54+0.32*front)*(0.46*separated+0.19*nucleus);
+  let torn = detached();
+  let gas = mix(knot*phase,columnMass*(1.0-0.48*smoothstep(1.1,6.2,strain)),0.87*torn);
   // Only the part of the column in front of the camera can emit.
   // A crossing of the eye has no optical depth in the near half.
   let path = smoothstep(0.0,2.9*f.remnant.x,distance(loc,f.eye.xyz));
-  let heat = path*shell*flare*weight*fall*settle*density*knot*phase;
+  let heat = path*shell*flare*weight*fall*settle*density*gas;
   let glow = heat*(1.0+0.83*(1.0-smoothstep(9.32,22.78,t)));
   let light = 1.0-smoothstep(13.16,22.34,t);
   let tint = incandescence(q,seed,front,rise)+0.075*light*vec3f(0.29,0.73,1.0);
   let taper = max(0.55,inverseSqrt(1.0+0.068*stretch));
-  let span = f.remnant.x*select(0.25+0.4*seed.x*seed.x,1.23,broad);
+  let span = f.remnant.x*select(0.25+0.4*seed.x*seed.x,1.23,broad)*(1.0+pulse*select(-0.09,0.19,broad));
   let size = span*taper*(0.58+0.54*density)*(1.0+0.26*front);
   // Spread subpixel strands over the pixel filter while conserving
   // flux. A thin arm should not inflate as we pull away.
@@ -316,7 +344,10 @@ fn filament(v:u32,id:u32,rear:bool) -> Sample {
   let shape = vec4f(side,q,select(0.0,1.0,broad),seed.x);
   var sample = sampleAt(pos,loc,offset,shape,tint*(glow*coverage*resolved*image.detail));
   let normal = across.x*f.right.xyz+across.y*f.up.xyz;
-  sample.origin = vec4f(loc+normal*(width*side),0.0);
+  // Carry the pressure field up with a lifted sheet. Adjacent strands
+  // still share the same eddies as they separate across the orbit.
+  let material = mix(loc,f.spine[j].xyz,torn*(1.0-0.79*pulse)*vec3f(0.29,0.71,0.29));
+  sample.origin = vec4f(material+normal*(width*side),0.0);
   return sample;
 }
 
@@ -361,15 +392,36 @@ fn plumeAt(point:vec3f,t:f32,pixel:f32) -> vec4f {
 
 fn stream(p:Sample,t:f32) -> vec3f {
   let shape = p.shape;
+  let torn = detached();
   let flow = vec3f(0.072*shape.x,1.73*shape.y-0.016*t,shape.w+0.021*t);
-  let swirl = convection(flow,0.82);
+  // The outer layers cover more arc per unit of the old diameter q.
+  // Shear the finer material along the fold and keep the transverse
+  // coordinate attached to its moving cross-section.
+  let q = shape.y;
+  let shear = vec3f(0.042*shape.x,q*(2.48*q*q-0.42)+0.035*shape.x,0.048*shape.x);
+  let swirl = convection(flow+torn*shear,0.82+1.41*torn*smoothstep(0.01,0.06,p.depth.z));
   let wind = plumeAt(p.origin.xyz,t,p.depth.z);
-  let x = shape.x+0.71*swirl.w+0.46*wind.z;
+  let bend = mix(0.71*swirl.w+0.46*wind.z,1.21*swirl.z+0.94*wind.x,torn);
+  let x = shape.x+bend;
   let edge = 1.0-smoothstep(0.14,1.0,abs(shape.x));
-  let logDensity = 9.67*wind.y+3.6*wind.w+4.87*wind.z+5.17*swirl.y;
+  let pressure = 9.67*wind.y+3.6*wind.w+4.87*wind.z+5.17*swirl.y;
+  let logDensity = pressure+torn*(3.27*swirl.w+0.94*swirl.y-1.57*wind.y);
   let energy = exp2(clamp(logDensity,-7.2,4.42));
   let veil = 0.054*exp2(-2.91*x*x);
-  let sheet = exp2(-9.3*x*x)*(0.71+0.42*shape.z)*energy;
+  // A narrow hot face opens into a diffuse lee. Scale the peak
+  // with inverse width to redistribute light across each filament.
+  let front = swirl.x+0.72*wind.y+0.37*shape.x*(2.0*shape.w-1.0);
+  // On a distant crossing even a full stellar radius can be a few
+  // pixels. Average away the sharpest pinches over the footprint.
+  let blur = smoothstep(0.12,0.45,p.depth.z/f.remnant.x);
+  let ridge = 1.0+torn*(0.64*smoothstep(-0.24,0.32,front)-0.31);
+  let pinch = ridge*inverseSqrt(1.0+1.18*torn*blur*ridge*ridge);
+  // At the shock only the windward folds stay intact. The rest of
+  // the exposed skin mixes into the much broader continuous veil.
+  let exposed = compressionAt(q)*(1.0-shape.z);
+  let hot = smoothstep(-0.09,0.21,wind.x+0.74*swirl.z);
+  let crest = mix(1.0,0.09+2.22*hot,exposed);
+  let sheet = exp2(-9.3*x*x*pinch*pinch)*pinch*(0.71+0.42*shape.z)*energy*crest;
   // Only the compressed ridges burn all the way to white heat.
   let heat = smoothstep(-1.7,4.8,logDensity);
   let tint = mix(vec3f(0.92,0.67,0.69),vec3f(1.12,1.14,1.28),heat);
@@ -378,7 +430,7 @@ fn stream(p:Sample,t:f32) -> vec3f {
 
 // The rear exposure goes through the disk in the scene pass. Only
 // the foreground exposure needs to sample either path through the gas.
-fn transmission(p:Sample) -> f32 {
+fn foregroundGas(p:Sample) -> vec4f {
   let uv = p.clip.xy/vec2f(f.front.w*f.right.w,f.front.w);
   let body = p.shape.z>1.5;
   let rear = select(p.origin.w>0.5,p.shape.z>2.5,body);
@@ -398,25 +450,22 @@ fn transmission(p:Sample) -> f32 {
     front = max(front,top);
     if (rear) {
       let rim = select(1.0,smoothstep(2.72,3.03,impact),dot(ray,f.eye.xyz)<0.0);
-      return (1.0-front)*rim;
+      return vec4f(0.0,0.0,0.0,(1.0-front)*rim);
     }
   }
-  if (front==0.0) {return 0.0;}
+  if (front==0.0) {return vec4f(0.0);}
   let edge = 0.5/vec2f(textureDimensions(column));
   let st = clamp(uv,edge,vec2f(1.0)-edge);
-  let haze = textureSampleLevel(nearGas,linearRepeat,st,0.0).a;
+  let haze = textureSampleLevel(nearGas,linearRepeat,st,0.0);
   let above = smoothstep(-0.13,0.32,height)*front;
   if (above==1.0) {return haze;}
-  let through = textureSampleLevel(column,linearRepeat,st,0.0).a;
-  return front*mix(through,haze,above);
+  // A submerged stream sees more than the hull's column. Interpolate
+  // emission and transmission over the same path to its height.
+  let gas = mix(textureSampleLevel(column,linearRepeat,st,0.0),haze,above);
+  return vec4f(gas.rgb,front*gas.a);
 }
 
-@fragment fn fs(p:Sample) -> @location(0) vec4f {
-  if (p.shape.z>3.5) {return immersed(p);}
-  if (p.shape.z<1.5 && dot(p.light,p.light)<1e-9) {return vec4f(0.0);}
-  if (p.shape.z<0.0 && dot(p.shape.xy,p.shape.xy)>=1.0) {return vec4f(0.0);}
-  let weight = transmission(p);
-  if (weight<0.0001) {return vec4f(0.0);}
+fn stellarLight(p:Sample,weight:f32) -> vec4f {
   if (p.shape.z>1.5) {return photosphere(p)*(f.tide.w*weight);}
   let t = f.look.x;
   let visibility = f.tide.w*weight*(1.0-smoothstep(58.0,67.0,t));
@@ -433,4 +482,16 @@ fn transmission(p:Sample) -> f32 {
   // underlying disk visible until the last compression.
   let thin = 0.96*smoothstep(0.03,0.96,source.b-source.r)*f.look.z*(1.0-f.look.w);
   return vec4f(emission*2.39*opacity*source,opacity*(1.0-thin));
+}
+
+@fragment fn fs(p:Sample) -> @location(0) vec4f {
+  if (p.shape.z>3.5) {return immersed(p);}
+  if (p.shape.z<1.5 && dot(p.light,p.light)<1e-9) {return vec4f(0.0);}
+  if (p.shape.z<0.0 && dot(p.shape.xy,p.shape.xy)>=1.0) {return vec4f(0.0);}
+  let gas = foregroundGas(p);
+  if (gas.a<0.0001) {return vec4f(0.0);}
+  let star = stellarLight(p,gas.a);
+  // The star can only absorb light emitted behind it. The rear pass
+  // returns zero gas radiance because the disk is drawn over it.
+  return vec4f(star.rgb+star.a*gas.rgb,star.a);
 }

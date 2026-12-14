@@ -31,7 +31,7 @@ fn filter4(p: vec2f, d: vec2f) -> vec3f {
   return (tap(p+d)+tap(p-d)+tap(p+k)+tap(p-k))*0.25;
 }
 
-fn reduce(uv: vec2f) -> vec3f {
+fn tent(uv: vec2f) -> vec3f {
   let size = vec2f(textureDimensions(source));
   // At any fractional texel offset p the 1-2-1 kernel spans four
   // texels, with weights (1-p, 2-p, 1+p, p)/4. Sample each pair
@@ -56,7 +56,7 @@ fn scatterEnergy(energy: vec3f) -> vec4f {
 }
 
 @fragment fn down(@location(0) uv: vec2f) -> @location(0) vec4f {
-  return scatterEnergy(reduce(uv));
+  return scatterEnergy(tent(uv));
 }
 
 // On eight-bit WebGL targets, rounding at each level can turn
@@ -71,30 +71,38 @@ fn scatterEnergy(energy: vec3f) -> vec4f {
 }
 
 @fragment fn up(@location(0) uv: vec2f) -> @location(0) vec4f {
-  let size = vec2f(textureDimensions(source));
-  let d = vec2f(1.87,1.34)/size;
-  let energy = 0.32*tap(uv)+0.68*filter4(uv,0.88*d);
+  // Reconstruct with the same tent on expansion. Spaced diagonal
+  // taps would make four bright copies of each small highlight.
+  let energy = tent(uv);
   // Fixed-function blending adds the result to the existing level.
   return vec4f(energy,0.0);
 }
 
 fn film(x: vec3f) -> vec3f {
-  // Long shoulder for the folds within the hot gas. Only the hottest
-  // current sheets reach white, even when viewed along the disk.
-  let tone = (x*(1.05*x+0.034))/(x*(x+0.712)+0.064);
+  // A fitted ACES curve (Narkowicz), with a soft exposure trim.
+  // Preserve faint stars and extend the shoulder for hot plasma.
+  let v = x*(vec3f(0.484)+vec3f(0.057)/(x+vec3f(0.071)));
+  let tone = 0.988*(v*(2.51*v+0.03))/(v*(2.43*v+0.59)+0.14);
   return sqrt(clamp(tone,vec3f(0.0),vec3f(1.0)));
 }
 
-fn glint(uv: vec2f, point: vec2f) -> vec3f {
-  // The optics impose a small diffraction floor in pixels. As the
-  // vehicle recedes, its four drive cores merge into a single glint.
-  let spread = f.optics.z + min(0.028,14.0/f.front.w);
-  let p = (uv-point)*vec2f(f.right.w,1.0)/spread;
+// Opposite pairs span the two diameters of the nozzle ring. Their
+// signed projected area falls to zero edge-on and reverses at the nose.
+// Scale the fade by the face-on area so zoom and roll leave it alone.
+fn driveFacing() -> f32 {
+  let a = f.drivesA.xy-f.drivesB.xy;
+  let b = f.drivesA.zw-f.drivesB.zw;
+  let area = (a.x*b.y-a.y*b.x)*f.right.w;
+  let diameter = 0.818*f.optics.z;
+  return smoothstep(0.0,0.4*diameter*diameter,area);
+}
+
+fn glint(uv: vec2f, point: vec2f, scale: vec2f, pixel: f32) -> vec3f {
+  let p = (uv-point)*scale;
   let d2 = dot(p,p);
   if (d2>0.26) {return vec3f(0.0);}
   // Integrate the narrow streak over a pixel. Convolve each drive
   // core with a pixel-width footprint of the same variance.
-  let pixel = 1.0/(spread*f.front.w);
   let bounds = 335.0*(vec2f(p.y)+vec2f(-0.5,0.5)*pixel);
   let cdf = sign(bounds)*(vec2f(1.0)-exp(-abs(bounds)));
   let streak = 1.2*exp(-9.0*abs(p.x))*(cdf.y-cdf.x)/(335.0*pixel);
@@ -146,22 +154,31 @@ fn glint(uv: vec2f, point: vec2f) -> vec3f {
   // small structures without a second set of neighborhood texture reads.
   let detail = (focal.r - scatter.a)/(0.15 + scatter.a + focal.r);
   let relief = (focal.r - bloom.r)/(0.38 + bloom.r + focal.r);
-  color *= exp2((1.0-silhouette)*(1.12*detail+1.36*relief));
+  color *= exp2((1.0-silhouette)*(1.02*detail+1.38*relief));
   // A narrow warm halo close to the brightest filaments, over a broad,
   // neutral veil. Neither is keyed to the orbital clock or a metered image.
-  let scattering = (0.34-0.071*f.flight.y)*(1.0-0.946*occlusion);
-  let warm = vec3f(0.87,0.32,0.164)*scatter.a/(1.0+scatter.a);
+  let scattering = (0.334-0.062*f.flight.y)*(1.0-0.946*occlusion);
+  let warm = vec3f(0.85,0.31,0.152)*scatter.a/(1.0+scatter.a);
   color += (halo+warm)*scattering*f.look.y;
   let proximity = 1.0-smoothstep(3.2,9.2,length(f.eye.xyz));
   color *= f.look.x*lens*(1.045+0.16*f.flight.y)*exp2(-1.22*proximity);
   let heat = smoothstep(0.09,0.68,color.r)*(1.0-0.34*f.flight.y);
-  color *= mix(vec3f(1.0,0.987,1.055),vec3f(1.58,1.013,0.79),heat);
+  color *= mix(vec3f(0.934,0.975,1.14),vec3f(1.486,1.028,0.724),heat);
+  // Drive diffraction and Pilot glass are lens sources. Keep their
+  // response at the launch setting and expose both with the scene.
+  let lensGain = f.look.x/0.35;
   if (nearby) {
-    let light = glint(uv,f.drivesA.xy)+glint(uv,f.drivesA.zw)
-              + glint(uv,f.drivesB.xy)+glint(uv,f.drivesB.zw);
+    // The four cores share one optical scale. Once the individual
+    // nozzles resolve, let their own bloom take over from the flare.
+    let close = smoothstep(0.103,0.293,f.optics.z);
+    let spread = f.optics.z*(1.0-0.154*close) + min(0.028,14.0/f.front.w);
+    let scale = vec2f(f.right.w,1.0)/spread;
+    let pixel = 1.0/(spread*f.front.w);
+    let light = glint(uv,f.drivesA.xy,scale,pixel)+glint(uv,f.drivesA.zw,scale,pixel)
+              + glint(uv,f.drivesB.xy,scale,pixel)+glint(uv,f.drivesB.zw,scale,pixel);
     let resolved = smoothstep(0.0,9.0,f.optics.z*f.front.w);
-    let gain = 1.0+0.086*unresolved(f.optics.z*f.front.w,length(f.eye.xyz));
-    color += receding(light,f.eye.w)*gain*visible*(0.31+0.69*resolved)*(0.66+0.38*f.flight.x+0.88*f.flight.y)*f.look.y;
+    let gain = driveFacing()*(1.0-0.476*close)*(1.0+0.086*unresolved(f.optics.z*f.front.w,length(f.eye.xyz)));
+    color += receding(light,f.eye.w)*gain*visible*(0.31+0.69*resolved)*(0.66+0.38*f.flight.x+0.88*f.flight.y)*f.look.y*lensGain;
   }
   if (f.optics.z==0.0 && f.drivesA.x>0.0) {
     // A grazing reflection on the curved lower edge of the Pilot
@@ -169,7 +186,7 @@ fn glint(uv: vec2f, point: vec2f) -> vec3f {
     let edge = p.y+0.38*p.x*p.x+0.16*p.x;
     let veil = smoothstep(0.24,1.47,edge);
     let lip = smoothstep(0.84,1.06,p.y+0.13*p.x*p.x);
-    color += vec3f(0.067,0.012,0.002)*f.drivesA.x*(0.71*veil+0.29*lip);
+    color += vec3f(0.067,0.012,0.002)*f.drivesA.x*(0.71*veil+0.29*lip)*lensGain;
   }
   let coord = uv*dims;
   let grain = fract(52.982*fract(dot(coord,vec2f(0.06711056,0.00583715))));

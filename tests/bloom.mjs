@@ -28,8 +28,24 @@ try {
   )
   await page.goto('/bloom-test')
   if (process.argv.includes('--gl')) {
-    const peak = await page.evaluate(async () => (await import('/tests/optics/bloom.mjs')).compareBloom())
-    assert.ok(peak <= 1, 'Bloom kernels differ by ' + peak + ' display levels')
+    const bloom = await page.evaluate(async () => (await import('/tests/optics/bloom.mjs')).compareBloom())
+    console.log('Bloom expansion', bloom)
+    assert.ok(bloom.peak <= 1, 'Bloom kernels differ by ' + bloom.peak + ' display levels')
+    assert.ok(bloom.core > 12 && bloom.wing > 2, 'Lost nearby scatter')
+    assert.ok(bloom.rebound <= 1, 'Secondary peak in the bloom kernel')
+    const optics = await page.evaluate(async () => (await import('/tests/optics/bloom.mjs')).lensExposure())
+    console.log('Isolated lens energy', optics)
+    assert.equal(optics.dark, 0)
+    assert.equal(optics.steps[0], 0)
+    assert.ok(optics.steps[3] > 96 && optics.steps[3] < 117, 'Uncalibrated middle gray')
+    for (let i = 1; i < optics.steps.length; i++) {
+      assert.ok(optics.steps[i] > optics.steps[i - 1], 'Lost HDR step ' + i)
+    }
+    for (const [name, levels] of Object.entries({ glass: optics.glass, drives: optics.drives })) {
+      for (let i = 1; i < levels.length; i++) {
+        assert.ok(levels[i] > 1.08 * levels[i - 1], `${name} ignores exposure at step ${i}`)
+      }
+    }
   }
   const { samples, direct } = await page.evaluate(async (gl) => {
     const [{ Flight }, { loadAssets }, { fixedPose }] = await Promise.all([
@@ -55,6 +71,7 @@ try {
     assets.sky.close()
     assets.plasma.close()
     renderer.resize(w, h)
+    if (gl) (await import('/tests/optics/occlusion.mjs')).checkGLHull(canvas, renderer)
     const flight = new Flight()
     const tilted = fixedPose('tilted', 0, w, h)
     const edge = fixedPose('level', 0, w, h)

@@ -6,6 +6,7 @@ import type { Assets, Renderer } from './renderer.ts'
 import { FluidClock, gridSize, volumeSize, strandCount, strandStart, strandVertices, knotsPerStrand } from './render/flow.ts'
 import { levels, scatter as bloomWeight } from './render/bloom.ts'
 import { drawMotes } from './render/motes.ts'
+import { hullSide, projectHull } from './render/hull.ts'
 import { Vault } from './render/vault.ts'
 import { Lens, DEFAULT_SPIN } from './render/lens.ts'
 import { LUT_SIZE } from './geodesics.ts'
@@ -15,7 +16,33 @@ import { fs as space, volumePass } from './space.wgsl?glsl'
 import { vs as strand, fs as glow } from './shaders/prominence.wgsl?glsl'
 import { evolve } from './fluid.wgsl?glsl'
 import { vs as hull, fs as material } from './ship.wgsl?glsl'
-import { down, down8, up, finish } from './post.wgsl?glsl'
+import { copyMip, down, down8, up, finish } from './post.wgsl?glsl'
+
+function hullSamples(gl: WebGL2RenderingContext, format: number) {
+  const counts = (type: number): Int32Array => gl.getInternalformatParameter(gl.RENDERBUFFER, type, gl.SAMPLES) ?? []
+  const depth = counts(gl.DEPTH_COMPONENT24)
+  return counts(format).find(n => n > 1 && n <= 4 && depth.includes(n)) ?? 0
+}
+
+function hullBuffer(gl: WebGL2RenderingContext, attachment: number) {
+  const handle = gl.createRenderbuffer()!
+  gl.bindRenderbuffer(gl.RENDERBUFFER, handle)
+  gl.framebufferRenderbuffer(gl.FRAMEBUFFER, attachment, gl.RENDERBUFFER, handle)
+  return handle
+}
+
+function hullLayer(gl: WebGL2RenderingContext, fallback: WebGLFramebuffer, format: number, floatTargets: boolean) {
+  // Without common MSAA support, a bilinear tap on a double-size
+  // tile averages four samples. Don't probe half-float-only drivers.
+  const samples = format === gl.RGBA16F && !floatTargets ? 0 : hullSamples(gl, format)
+  const limit = samples ? 0 : Math.min(gl.getParameter(gl.MAX_RENDERBUFFER_SIZE), gl.getParameter(gl.MAX_TEXTURE_SIZE))
+  const layer = samples ? gl.createFramebuffer()! : fallback
+  gl.bindFramebuffer(gl.FRAMEBUFFER, layer)
+  const depth = hullBuffer(gl, gl.DEPTH_ATTACHMENT)
+  const color = samples ? hullBuffer(gl, gl.COLOR_ATTACHMENT0) : null
+  const discard = samples ? [gl.COLOR_ATTACHMENT0, gl.DEPTH_ATTACHMENT] : [gl.DEPTH_ATTACHMENT]
+  return { samples, limit, layer, depth, color, discard }
+}
 
 export async function createGL(canvas: HTMLCanvasElement, assets: Assets): Promise<Renderer> {
   const context = canvas.getContext('webgl2', {
@@ -27,11 +54,12 @@ export async function createGL(canvas: HTMLCanvasElement, assets: Assets): Promi
   if (!context) throw new Error('WebGL 2 unavailable')
   const { compact } = assets
   const gl = context
-  const hdr = gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float')
+  const floatTargets = gl.getExtension('EXT_color_buffer_float')
+  const hdr = floatTargets || gl.getExtension('EXT_color_buffer_half_float')
 
-  const [universe, integrate, advection, flares, ship, shrink, expand, display] = await programs(gl,
+  const [universe, integrate, advection, flares, ship, composite, shrink, expand, display] = await programs(gl,
     [quad, space], [quad, volumePass], [quad, evolve], [strand, glow],
-    [hull, material], [quad, hdr ? down : down8], [quad, up], [present, finish],
+    [hull, material], [quad, copyMip], [quad, hdr ? down : down8], [quad, up], [present, finish],
   )
 
   function uniform(size: number) {
@@ -46,6 +74,7 @@ export async function createGL(canvas: HTMLCanvasElement, assets: Assets): Promi
   const clock = new FluidClock(gl.getParameter(gl.UNIFORM_BUFFER_OFFSET_ALIGNMENT))
   const clocks = uniform(clock.data.byteLength)
   const shipBuffer = uniform(4 * shipFloats)
+  const projection = new Float32Array(shipFloats)
   const indexCount = assets.mesh.indices.length
   const vao = gl.createVertexArray()
   gl.bindVertexArray(vao)
@@ -93,8 +122,6 @@ export async function createGL(canvas: HTMLCanvasElement, assets: Assets): Promi
   )
   gl.generateMipmap(gl.TEXTURE_3D)
 
-  const depth = gl.createRenderbuffer()
-  gl.bindRenderbuffer(gl.RENDERBUFFER, depth)
   function target(wrap: number = gl.CLAMP_TO_EDGE) {
     const color = texture(gl.LINEAR, wrap)
     const fb = gl.createFramebuffer()!
@@ -104,41 +131,48 @@ export async function createGL(canvas: HTMLCanvasElement, assets: Assets): Promi
   }
   type Target = ReturnType<typeof target>
   const scene = target()
-  gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depth)
   const nearGas = texture(gl.LINEAR, gl.CLAMP_TO_EDGE)
+  const strandGas = texture(gl.LINEAR, gl.CLAMP_TO_EDGE)
   const volume = target()
   gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, tex, nearGas, 0)
-  gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1])
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT2, tex, strandGas, 0)
+  gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1, gl.COLOR_ATTACHMENT2])
   const bloom = Array.from({ length: levels }, () => target())
   const weights: ReturnType<typeof bloomWeight>[] = []
   const fields = [target(gl.REPEAT), target(gl.REPEAT)]
   for (const field of fields) allocate(field, ...gridSize(compact))
   let current = 0
 
+  const tile = target()
+  const format = hdr ? gl.RGBA16F : gl.RGBA8
+  const { samples, limit, layer, depth, color, discard } = hullLayer(gl, tile.fb, format, !!floatTargets)
+
   function allocate(out: Target, w: number, h: number) {
     if (out.w === w && out.h === h) return
     out.w = w
     out.h = h
     storage(out.color, w, h)
-    if (out === volume) storage(nearGas, w, h)
+    if (out === volume) {
+      storage(nearGas, w, h)
+      storage(strandGas, w, h, false)
+    }
   }
-  function storage(color: WebGLTexture, w: number, h: number) {
+  function storage(color: WebGLTexture, w: number, h: number, floating = !!hdr) {
     gl.bindTexture(tex, color)
     gl.texImage2D(
       tex,
       0,
-      hdr ? gl.RGBA16F : gl.RGBA8,
+      floating ? gl.RGBA16F : gl.RGBA8,
       w,
       h,
       0,
       gl.RGBA,
-      hdr ? gl.HALF_FLOAT : gl.UNSIGNED_BYTE,
+      floating ? gl.HALF_FLOAT : gl.UNSIGNED_BYTE,
       null,
     )
   }
   function resize(w: number, h: number, quality?: string) {
-    gl.bindRenderbuffer(gl.RENDERBUFFER, depth)
-    gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, w, h)
+    sceneDepth(false)
     allocate(scene, w, h)
     allocate(volume, ...volumeSize(w, h, quality, compact))
     for (let i = 0; i < bloom.length; i++) {
@@ -167,6 +201,59 @@ export async function createGL(canvas: HTMLCanvasElement, assets: Assets): Promi
   let star: WebGLProgram | null = null
   let wake: WebGLProgram
   let visitor: WebGLBuffer
+
+  function tileStorage(size: number) {
+    gl.activeTexture(gl.TEXTURE1)
+    allocate(tile, size, size)
+    if (color) {
+      gl.bindRenderbuffer(gl.RENDERBUFFER, color)
+      gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, format, size, size)
+    }
+  }
+
+  // Only the singer needs full-size depth. Return it to the crop on
+  // reset and reattach at the new dimensions after an interior resize.
+  let fullDepth = false
+  function sceneDepth(needed: boolean) {
+    if (needed === fullDepth) return
+    fullDepth = needed
+    gl.bindFramebuffer(gl.FRAMEBUFFER, scene.fb)
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, needed ? depth : null)
+    if (!needed) return
+    if (tile.w > 1) tileStorage(1)
+    gl.bindRenderbuffer(gl.RENDERBUFFER, depth)
+    gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, scene.w, scene.h)
+  }
+
+  function drawHull(craft: Float32Array | null, diameter: number) {
+    if (!craft) return
+    const side = hullSide(scene.w, scene.h, diameter)
+    const size = samples ? side : Math.min(2 * side, limit)
+    if (tile.w !== size) {
+      tileStorage(size)
+      gl.bindRenderbuffer(gl.RENDERBUFFER, depth)
+      gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, gl.DEPTH_COMPONENT24, size, size)
+    }
+    const { x, y } = projectHull(craft, projection, scene.w, scene.h, side)
+    gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, shipBuffer)
+    gl.bufferSubData(gl.UNIFORM_BUFFER, 0, projection)
+    gl.useProgram(ship)
+    gl.bindFramebuffer(gl.FRAMEBUFFER, layer)
+    gl.viewport(0, 0, size, size)
+    gl.enable(gl.DEPTH_TEST)
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT)
+    gl.bindVertexArray(vao)
+    gl.drawElements(gl.TRIANGLES, indexCount, gl.UNSIGNED_INT, 0)
+    gl.bindVertexArray(null)
+    gl.disable(gl.DEPTH_TEST)
+    gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, frameBuffer)
+    if (samples) {
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, tile.fb)
+      gl.blitFramebuffer(0, 0, side, side, 0, 0, side, side, gl.COLOR_BUFFER_BIT, gl.NEAREST)
+    }
+    gl.invalidateFramebuffer(gl.READ_FRAMEBUFFER, discard)
+    return { x, y, side }
+  }
 
   function post() {
     let source = scene.color
@@ -325,6 +412,7 @@ export async function createGL(canvas: HTMLCanvasElement, assets: Assets): Promi
     },
     prepare: (effect, shadow) => effect === 'star' ? prepareStar() : prepareInterior(shadow),
     descend(frame) {
+      sceneDepth(true)
       gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, frameBuffer)
       gl.bufferSubData(gl.UNIFORM_BUFFER, 0, vault.uniforms(frame, !motes))
       // The first exposure in full shadow primes the world, one
@@ -352,6 +440,7 @@ export async function createGL(canvas: HTMLCanvasElement, assets: Assets): Promi
         gl.bufferSubData(gl.UNIFORM_BUFFER, 0, lens.uniforms(frame, spin, 0))
         return clearScreen()
       }
+      sceneDepth(false)
       bind(6, vapor, gl.TEXTURE_3D)
       const steps = clock.update(frame)
       if (steps) {
@@ -373,29 +462,29 @@ export async function createGL(canvas: HTMLCanvasElement, assets: Assets): Promi
       fullscreen(volume)
       bind(3, nearGas)
       bind(8, volume.color)
+      const crop = drawHull(craft, frame[34])
       farSky(tide)
       const instances = strandCount(frame, compact)
       if (instances) {
+        bind(10, strandGas)
         gl.useProgram(flares)
         gl.enable(gl.BLEND)
-        gl.blendFunc(gl.ONE, gl.ONE)
+        gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE)
         const start = strandStart(instances, compact)
         gl.drawArraysInstanced(gl.TRIANGLE_STRIP, start, strandVertices, instances)
         gl.drawArraysInstanced(gl.TRIANGLE_STRIP, start + strandVertices, 4, instances * knotsPerStrand)
         gl.disable(gl.BLEND)
       }
       if (tide && star) drawStar(tide, false)
-      if (craft) {
-        gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, shipBuffer)
-        gl.bufferSubData(gl.UNIFORM_BUFFER, 0, craft)
-        gl.useProgram(ship)
-        gl.enable(gl.DEPTH_TEST)
-        gl.clear(gl.DEPTH_BUFFER_BIT)
-        gl.bindVertexArray(vao)
-        gl.drawElements(gl.TRIANGLES, indexCount, gl.UNSIGNED_INT, 0)
-        gl.bindVertexArray(null)
-        gl.disable(gl.DEPTH_TEST)
-        gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, frameBuffer)
+      if (crop) {
+        // Resolving over transparent black premultiplies RGB by hull coverage.
+        gl.useProgram(composite)
+        gl.viewport(crop.x, crop.y, crop.side, crop.side)
+        bind(1, tile.color)
+        gl.enable(gl.BLEND)
+        gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
+        gl.drawArrays(gl.TRIANGLES, 0, 3)
+        gl.disable(gl.BLEND)
       }
       post()
     },

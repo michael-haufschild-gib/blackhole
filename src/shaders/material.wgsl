@@ -34,7 +34,7 @@ struct Orbit {
 
 fn orbitAt(uv:vec2f,r:f32) -> Orbit {
   let scale = r*sqrt(r);
-  let speed = 2.81/scale;
+  let speed = ORBIT_RATE/scale;
   // Filter over a fixed orbital interval, independent of frame rate.
   let shutter = smoothstep(0.045,0.11,speed);
   return Orbit(r,scale,speed,shutter,phases(f.flight.w/8.4+1.175*uv.y));
@@ -46,7 +46,7 @@ fn orbitAt(uv:vec2f,r:f32) -> Orbit {
 fn current(uv:vec2f,orbit:Orbit,h:f32,wind:vec2f,level:f32) -> f32 {
   let s = orbit.stream;
   let a = vec2f(uv.x*2.0+uv.y*0.94,uv.y*1.61+h*5.51)+wind;
-  let drift = vec2f((2.0*8.4*2.81/TAU)/orbit.scale,-0.044);
+  let drift = vec2f((2.0*8.4*ORBIT_RATE/TAU)/orbit.scale,-0.044);
   let key = vec2f(0.27183,0.61803);
   let x = fibers(a-s.phase.x*drift+s.seed.x*key,level);
   let y = fibers(a-s.phase.y*drift+s.seed.y*key,level);
@@ -55,25 +55,17 @@ fn current(uv:vec2f,orbit:Orbit,h:f32,wind:vec2f,level:f32) -> f32 {
 
 // Local turbulent perturbations in all three dimensions. Make the
 // structures longer along the orbit. Shear evolves with the parent lane.
-fn eddies(uv:vec2f,orbit:Orbit,h:f32,wind:vec2f,level:f32,along:f32) -> vec4f {
+fn eddies(uv:vec2f,orbit:Orbit,h:f32,wind:vec2f,level:f32) -> vec4f {
   let s = orbit.stream;
   let driver = vec3f(4.0*uv.x-1.3*uv.y,uv.y*5.18+0.83*h,h*7.53)
              + vec3f(2.63*wind,0.085*wind.y);
-  let drift = vec3f((4.0*8.4*2.81/TAU)/orbit.scale,-0.063,0.09*clamp(h*68.0,-1.0,1.0));
+  let drift = vec3f((4.0*8.4*ORBIT_RATE/TAU)/orbit.scale,-0.063,0.09*clamp(h*68.0,-1.0,1.0));
   let key = vec3f(0.61803,0.41421,0.14159);
   let a = driver-s.phase.x*drift+s.seed.x*key;
   let b = driver-s.phase.y*drift+s.seed.y*key;
   let x = textureSampleLevel(vapor,linearRepeat,a,level);
   let y = textureSampleLevel(vapor,linearRepeat,b,level);
-  let eddy = (mix(y,x,s.mixWeight)-vec4f(0.5))*s.gain;
-  if (along<=0.001) {return eddy;}
-  // A second octave with 16 repeats per orbit keeps narrow structures
-  // across a fast stream without strobing along its length.
-  let fold = 0.076*eddy.xyz;
-  let scale = vec3f(4.0,4.83,2.96);
-  let xx = textureSampleLevel(vapor,linearRepeat,a*scale+fold,vaporLevel(level+0.84));
-  let yy = textureSampleLevel(vapor,linearRepeat,b*scale+fold,vaporLevel(level+0.84));
-  return eddy*(1.0-0.2*along)+1.07*along*(mix(yy,xx,s.mixWeight)-vec4f(0.5))*s.gain;
+  return (mix(y,x,s.mixWeight)-vec4f(0.5))*s.gain;
 }
 
 // Logarithmic power avoids negative colors. The photosphere becomes
@@ -112,7 +104,7 @@ fn turbulence(uv:vec2f,orbit:Orbit,h:f32,air:vec4f,base:vec4f,level:f32,fine:f32
   // The smallest eddies turn over four times in one large eddy's life.
   // Short backtraces prevent wind-up into unresolved radial bands.
   let s = phases(f.flight.w/2.1+0.48*uv.y);
-  let rate = (22.0*2.1*2.81/TAU)/orbit.scale;
+  let rate = (22.0*2.1*ORBIT_RATE/TAU)/orbit.scale;
   let shift = vec3f(rate,-0.083,0.19*clamp(h*76.0,-1.0,1.0));
   let key = vec3f(0.53471,0.83473,0.41421);
   let offset = vec3f(air.w+base.x,air.x+base.y,air.y+base.z)*vec3f(0.072,0.049,0.053);
@@ -137,71 +129,33 @@ fn turbulence(uv:vec2f,orbit:Orbit,h:f32,air:vec4f,base:vec4f,level:f32,fine:f32
   return gain*((1.0+0.19*shutter)*field+0.83*(1.0+0.33*shutter)*detail);
 }
 
-// Resolve short-lived convection deep in the column. Fold two orbital
-// populations in 3D, then stretch the finest strands around their cores.
-// The same compression heats and thickens the gas at a field reversal.
-fn convection(uv:vec2f,orbit:Orbit,h:f32,field:vec4f,air:vec4f,base:vec4f,level:f32) -> vec2f {
-  let s = phases(f.flight.w/1.8+0.43*uv.y+0.75*h);
-  let p = vec3f(67.0*uv.x-4.04*uv.y,49.0*uv.y+2.44*h,30.0*h)
-          + 0.067*(0.023*field.yzx+1.24*air.xyz+0.87*base.xyw);
-  let shift = vec3f((67.0*1.8*2.81/TAU)/orbit.scale,-0.083,0.16*clamp(92.0*h,-1.0,1.0));
-  let key = vec3f(0.41421,0.26779,0.3481);
-  let a = p-s.phase.x*shift+s.seed.x*key;
-  let b = p-s.phase.y*shift+s.seed.y*key;
-  let x = textureSampleLevel(vapor,linearRepeat,a,vaporLevel(level));
-  let y = textureSampleLevel(vapor,linearRepeat,b,vaporLevel(level));
-  let eddy = (mix(y,x,s.mixWeight)-vec4f(0.5))*s.gain;
-  let scale = vec3f(1.0,5.18,2.5);
-  let twist = 0.119*eddy.zxy+0.23*vec3f(eddy.y*eddy.w,eddy.x*eddy.z,eddy.x*eddy.x);
-  let xx = textureSampleLevel(vapor,linearRepeat,a*scale+twist,vaporLevel(level+0.4));
-  let yy = textureSampleLevel(vapor,linearRepeat,b*scale+twist,vaporLevel(level+0.4));
-  let crisp = (mix(yy,xx,s.mixWeight)-vec4f(0.5))*s.gain;
-  let folded = eddy+0.75*crisp;
-  let interfaceField = folded.x+0.39*folded.w+0.120*field.x+0.53*air.w;
-  let pinch = exp2(-76.0*interfaceField*interfaceField);
-  let ripple = crisp.zw*0.025+eddy.xy*0.11;
-  let thread = vec2f(1.0,0.8);
-  let m = fibers(a.xy*thread+ripple,level+2.25);
-  let n = fibers(b.xy*thread+ripple,level+2.25);
-  let fuse = mix(n,m,s.mixWeight)*s.gain;
-  let cord = 13.8*fuse+2.1*crisp.z+2.42*crisp.x;
-  let front = eddy.y+0.65*eddy.x+0.38*field.z+0.31*air.w;
-  let shock = exp2(-44.0*front*front);
-  let heated = cord*(0.49+0.28*shock)+3.17*eddy.z+4.4*(shock-0.32)
-             + 1.45*dot(folded,vec4f(1.1,3.03,1.18,3.96))+3.67*(pinch-0.28);
-  let compression = 1.3*fuse+3.2*folded.x+1.8*folded.z-0.73*crisp.w+0.83*air.x;
-  return vec2f(heated,compression);
+struct ReturnFlow {
+  cloud: vec4f,
+  body: f32,
+  weight: f32,
 }
 
-// A single co-orbiting atmosphere shared by the direct and lensed beams.
-// Compression lifts hot gas from a nearly opaque interior. The elevated
-// current sheets both radiate and occult deeper layers.
+// Integrate direct and lensed light with the same transfer. Blend
+// resolved fluctuations before deriving the temperature and opacity.
 fn plasma(uv:vec2f,orbit:Orbit,h:f32,base:vec4f,air:vec4f,level:f32,
-          resolve:f32,local:f32,grazing:f32,lensed:f32,alignment:f32,recede:f32,surfacing:f32) -> vec4f {
+          resolve:f32,local:f32,grazing:f32,lensed:f32,alignment:f32,flow:ReturnFlow) -> vec4f {
   let r = orbit.radius;
   let core = 1.0-smoothstep(5.4,8.44,r);
   let wind = vec2f(0.008,0.002)*air.xw + vec2f(0.015,0.006)*base.xy;
-  // Along the orbit, the projected width of a lane falls to zero.
-  // Resolve pressure variations throughout that ray in 3D. Filtering
-  // its distant eddies keeps small highlights stable when steering.
-  var curl = vec4f(0.0);
-  let along = recede*alignment*smoothstep(0.6,0.98,alignment)*orbit.shutter;
-  // On the opposite arc, a single pixel cuts across several lanes.
-  // Keep the large pressure structures in the moving gas at this scale.
+  // Keep large pressure structures across the compressed opposite arc.
   let crossflow = max(alignment,0.6*lensed);
   let reach = max(local,crossflow);
-  let resolved = reach*(1.0-along);
-  if (resolved<1.0) {
-    let mip = max(0.0,level-2.36+0.16*along+0.59*lensed);
-    let detail = along*(0.42+0.58*local);
-    let gain = 1.0+(0.31*local-0.08)*along;
-    curl = eddies(uv,orbit,h*(1.0+0.72*along),wind,mip,detail)*resolve*gain;
+  var curl = vec4f(0.0);
+  if (reach<1.0 && flow.weight<1.0) {
+    let mip = max(0.0,level-2.36+0.59*lensed);
+    curl = eddies(uv,orbit,h,wind,mip)*resolve;
   }
-  if (resolved>0.001) {
-    let mip = vaporLevel(level-1.12+0.65*local*cameraTravel()+1.16*(reach-local)+0.48*along);
-    curl = mix(curl,turbulence(uv,orbit,h,air,base,mip,local*(1.0-0.9*along)),resolved);
+  if (reach>0.001 && flow.weight<1.0) {
+    let mip = vaporLevel(level-1.12+0.65*local*cameraTravel()+1.16*(reach-local));
+    curl = mix(curl,turbulence(uv,orbit,h,air,base,mip,local),reach);
   }
-  let volume = max(local*core,crossflow);
+  curl = mix(curl,flow.cloud,flow.weight);
+  let volume = max(max(local*core,crossflow),flow.weight);
   var lane = 0.51*curl.w+0.57*curl.y+0.39*curl.z+0.24*air.x+0.27*base.w;
   if (volume<1.0) {
     let sink = vec2f(0.026,0.007)*curl.xz + 0.003*vec2f(air.y,base.z);
@@ -221,39 +175,20 @@ fn plasma(uv:vec2f,orbit:Orbit,h:f32,base:vec4f,air:vec4f,level:f32,
   let z = (h-offset)/height;
   let slab = (h-0.58*offset)/0.012;
   let focus = exp2(-1.27*slab*slab);
-  var body = (140.0-68.0*grazing)*focus;
+  let body = mix((140.0-68.0*grazing)*focus,flow.body,flow.weight);
   let atmosphere = (14.9-4.06*grazing)*exp2(clamp(3.18*pressure+1.19*curl.w-1.46*z*z,-18.0,2.3));
 
   // Compress the apparent hot radius in the most strongly lensed
   // images so multiple images don't form a stack of broad rings.
   let profile = mix(radiantPower(r)+0.83-0.86*core,heatProfile(r)+0.095,lensed);
   let surge = 8.32*lane+3.83*curl.w+2.5*heat+1.65*curl.y+1.47*base.z;
-  let boiling = (0.985-0.385*lensed)*surge + local*(3.7*lane+1.15*curl.w);
+  let boiling = (0.985-0.385*lensed+0.23*flow.weight)*surge + local*(3.7*lane+1.15*curl.w);
   // Local attenuation represents the eye adjusting to nearby light.
   let flux = profile+boiling+grazing*(0.89-1.42*smoothstep(5.5,13.1,r))-max(local,0.365*alignment)*3.44;
   let ridge = pinch*(1.03+1.93*launch);
   let skin = flux-2.54+0.8*lensed+ridge+1.92*curl.y-1.41*abs(z)+0.92*launch+0.61*grazing;
-  let baseFlux = flux-0.43+0.66*pinch+grazing*1.21*focus;
-  // Looking steeply into a nearby column, the footprint resolves scales
-  // smaller than the plumes. Distant and grazing rays integrate them out.
-  let contact = surfacing*(1.0-smoothstep(0.008,0.024,abs(h)));
-  var interior:vec3f;
-  if (contact>0.001) {
-    let eddy = convection(uv,orbit,h,curl,air,base,level);
-    let power = 0.62*profile-3.69+0.23*boiling+0.7*heat+eddy.x;
-    // Convection modulates the overlying gas, leaving a continuous
-    // optically thick column even under a downdraft at the midplane.
-    body *= mix(1.0,exp2(clamp(eddy.y-0.18,-1.38,1.46)),contact*0.59);
-    let mid = mix(baseFlux,power,contact*0.97);
-    let energy = exp2(clamp(mid,-11.0,4.04+5.5*contact));
-    let radiance = energy/(1.0+0.026*energy*contact);
-    let hue = thermal(mid-0.47+contact*0.84);
-    let tint = mix(hue,vec3f(1.0,0.94,0.797),contact*0.61*smoothstep(0.22,2.3,radiance));
-    let scattered = contact*0.022*exp2(0.65*profile+heat+0.43*base.z-0.28*abs(z));
-    interior = tint*radiance+vec3f(1.0,0.61,0.34)*scattered;
-  } else {
-    interior = thermal(baseFlux-0.47)*exp2(clamp(baseFlux,-11.0,4.04));
-  }
+  let baseFlux = flux-0.43+0.66*pinch+grazing*1.21*focus + flow.weight*1.43*(pinch-0.54);
+  let interior = thermal(baseFlux-0.47)*exp2(clamp(baseFlux,-11.0,4.04));
   let total = body+atmosphere;
   let corona = thermal(skin+0.49)*exp2(clamp(skin,-11.0,4.73));
   let arc = 0.76*field+0.42*curl.x+0.49*lane+0.087*curl.w-0.098+0.116*z;
@@ -270,7 +205,7 @@ fn plasma(uv:vec2f,orbit:Orbit,h:f32,base:vec4f,air:vec4f,level:f32,
 // Cross the photosphere near an equatorial node. At low incidence the
 // optically thick part of the path shifts toward the observer. Trace a
 // short arc through that layer, using the same acceleration as atmosphere().
-fn photosphere(point:vec2f,r:f32,footprint:f32,L:f32,v:vec3f) -> vec4f {
+fn photosphere(point:vec2f,r:f32,footprint:f32,L:f32,v:vec3f,returning:f32) -> vec4f {
   let invR = inverseSqrt(dot(f.eye.xyz,f.eye.xyz));
   let tangent = dot(f.eye.xz,point)*invR/r;
   let slope = smoothstep(0.21,0.58,abs(f.eye.y)*invR);
@@ -285,7 +220,14 @@ fn photosphere(point:vec2f,r:f32,footprint:f32,L:f32,v:vec3f) -> vec4f {
   let curve = -0.75*dot(momentum,momentum)*max(lensed,low)/r;
   // A single pixel covers more sheared material along the horizon.
   let level = log2(max(1.0,footprint*1970.0/r))+1.9*low;
+  // Unresolved cells contribute their mean emission. Attenuate
+  // fluctuations in the 3D pressure field before the heat transfer.
+  let compressed = returning*smoothstep(0.006,0.032,footprint/r);
   let detail = (1.0-0.85*smoothstep(0.008,0.058,footprint/r))*(1.0-0.11*low);
+  // Resolve the hot inner flow on the opposite limb. Grazing rays
+  // through the cool outer lanes span too many orbits to separate them.
+  let resolved = returning*(1.0-smoothstep(5.4,7.55,r))*(1.0-smoothstep(0.011,0.032,footprint/r));
+  let mip = vaporLevel(log2(max(1.0,1150.0*footprint/r)));
   let count = 3;
   let step = span/f32(count);
   var color = vec3f(0.0);
@@ -297,14 +239,28 @@ fn photosphere(point:vec2f,r:f32,footprint:f32,L:f32,v:vec3f) -> vec4f {
     let uv = polar(p.xz,radius);
     let h = p.y/radius;
     let base = column(uv)*detail;
-    let air = transport(vec3f(uv,0.5+h/0.24))*detail;
-    let cell = plasma(uv,orbitAt(uv,radius),h,base,air,level,detail,0.0,grazing,lensed,0.08*low,1.0,0.0);
+    let air = transport(vec3f(uv,0.5+h/0.24))*(detail*(1.0-0.47*compressed));
+    let orbit = orbitAt(uv,radius);
+    var flow:ReturnFlow;
+    if (resolved>0.0) {
+      // Backtrace the large eddies from bank(). The thinner filament
+      // fronts are averaged over this much longer luminous chord.
+      let gas = plumes(uv,radius,h,base,air,mip);
+      let velocity = v.xz+point*(2.0*curve*along/r);
+      let gradient = v.y-h*dot(velocity,p.xz)/radius;
+      let layer = diskColumn(h,gradient,step*r/radius,base,air);
+      flow = ReturnFlow(gas.cloud*detail,layer.body,resolved);
+    }
+    let cell = plasma(uv,orbit,h,base,air,level,detail,0.0,grazing,lensed,0.08*low,flow);
     let opacity = 1.0-exp2(-cell.a*step*r*bounds(radius));
     color += transmission*cell.rgb*opacity;
     transmission *= 1.0-opacity;
   }
   let distance = length(f.eye.xyz-axis);
   let visibility = smoothstep(2.37,2.59,r)*(1.0-smoothstep(10.92,14.36,r))*smoothstep(0.045,0.35,distance);
-  let tint = spectral(color,r,L)*f.look.z*(1.0+0.48*lensed+0.13*low);
+  // Filtering temperature before exponentiation would dim the
+  // compressed light. Retain the power of unresolved fluctuations.
+  let power = f.look.z*(1.0+0.395*compressed);
+  let tint = spectral(color,r,L)*power*(1.0+0.48*lensed+0.13*low);
   return visibility*vec4f(tint,1.0-transmission);
 }

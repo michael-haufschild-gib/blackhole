@@ -1,6 +1,7 @@
 import type { Assets, Renderer } from './renderer.ts'
 import { FULL_SHADOW } from './flight/descent.ts'
 import { shipFloats } from './flight/chase.ts'
+import { hullSide, projectHull } from './render/hull.ts'
 import { Vault } from './render/vault.ts'
 import { Lens, DEFAULT_SPIN } from './render/lens.ts'
 import { tracer, transmission } from './render/tracer.ts'
@@ -90,10 +91,12 @@ async function initialize(canvas: HTMLCanvasElement, assets: Assets, gpu: GPUDev
     entryPoint: string,
     format: GPUTextureFormat = hdr,
     blend?: GPUBlendState,
+    label = module.label + ' ' + entryPoint,
   ) {
-    const targets = entryPoint === 'volumePass' ? [{ format }, { format }] : [{ format, blend }]
+    const targets: GPUColorTargetState[] = entryPoint === 'volumePass'
+      ? [{ format }, { format }, { format: 'rgba8unorm' }] : [{ format, blend }]
     return gpu.createRenderPipelineAsync({
-      label: module.label + ' ' + entryPoint,
+      label,
       layout:
         module === space && entryPoint === 'fs'
           ? gpu.createPipelineLayout({ bindGroupLayouts: [atmosphere] })
@@ -103,7 +106,7 @@ async function initialize(canvas: HTMLCanvasElement, assets: Assets, gpu: GPUDev
     })
   }
   const arcs = gpu.createShaderModule({ code: withCorona(prominenceSource), label: 'Plasma filaments' })
-  const add: GPUBlendComponent = { srcFactor: 'one', dstFactor: 'one', operation: 'add' }
+  const keep: GPUBlendComponent = { srcFactor: 'zero', dstFactor: 'one' }
   const over: GPUBlendComponent = { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }
   const pipelines = Promise.all([
     gpu.createRenderPipelineAsync({
@@ -111,7 +114,7 @@ async function initialize(canvas: HTMLCanvasElement, assets: Assets, gpu: GPUDev
       layout: 'auto',
       primitive: { topology: 'triangle-strip' },
       vertex: { module: arcs, entryPoint: 'vs' },
-      fragment: { module: arcs, entryPoint: 'fs', targets: [{ format: hdr, blend: { color: add, alpha: add } }] },
+      fragment: { module: arcs, entryPoint: 'fs', targets: [{ format: hdr, blend: { color: over, alpha: keep } }] },
     }),
     fullscreen(space, 'fs', hdr, transmission),
     fullscreen(space, 'volumePass'),
@@ -121,7 +124,7 @@ async function initialize(canvas: HTMLCanvasElement, assets: Assets, gpu: GPUDev
     fullscreen(post, 'finish', screenFormat),
     fullscreen(post, 'copyMip', 'rgba8unorm'),
     fullscreen(post, 'copyMip', 'r8unorm'),
-    fullscreen(post, 'copyMip', hdr, { color: over, alpha: over }),
+    fullscreen(post, 'copyMip', hdr, { color: over, alpha: over }, 'Ship composite'),
     gpu.createRenderPipelineAsync({
       label: 'Ship',
       layout: 'auto',
@@ -238,14 +241,9 @@ async function initialize(canvas: HTMLCanvasElement, assets: Assets, gpu: GPUDev
     resolved: GPUTextureView,
     overlay: GPUBindGroup
 
-  // Size the MSAA crop from the projected diameter, including while
-  // pulling away or handing the controls back to the pilot. Fixed size
-  // classes avoid reallocating textures on every frame of a camera move.
   const hullTargets: GPUTexture[] = []
   function prepareHull(diameter: number) {
-    const { width: w, height: h } = canvas
-    const span = diameter <= 0.05 ? 0.062 : diameter <= 0.18 ? 0.22 : 0.45
-    const need = Math.min(w, h, Math.ceil(h * span) + 2)
+    const need = hullSide(canvas.width, canvas.height, diameter)
     if (side === need) return
     side = need
     hullTargets.forEach(t => t.destroy())
@@ -264,21 +262,7 @@ async function initialize(canvas: HTMLCanvasElement, assets: Assets, gpu: GPUDev
     overlay = bind(composite, null, resolved, null, null, sampler)
   }
   function drawShip(encoder: GPUCommandEncoder, data: Float32Array) {
-    // Reproject the original clip coordinates into a small, pixel-aligned
-    // region. Retain the fractional motion within it and the original Z/W.
-    const w = canvas.width,
-      h = canvas.height
-    const cx = data[12] / data[15],
-      cy = data[13] / data[15]
-    const x = Math.max(0, Math.min(w - side, Math.round(((1 + cx) * w - side) / 2)))
-    const y = Math.max(0, Math.min(h - side, Math.round(((1 - cy) * h - side) / 2)))
-    projection.set(data)
-    for (let i = 0; i < 16; i += 4) {
-      projection[i] = (w * data[i] + (w - 2 * x - side) * data[i + 3]) / side
-      projection[i + 1] = (h * data[i + 1] + (2 * y + side - h) * data[i + 3]) / side
-    }
-    // Convert reflection directions from the cropped projection.
-    projection[31] = side
+    const crop = projectHull(data, projection, canvas.width, canvas.height, side)
     gpu.queue.writeBuffer(motion, 0, projection)
     // Resolving over transparent black yields premultiplied color and
     // fractional coverage for the narrow struts and panel edges.
@@ -305,7 +289,7 @@ async function initialize(canvas: HTMLCanvasElement, assets: Assets, gpu: GPUDev
     render.setIndexBuffer(indices, 'uint32')
     render.drawIndexed(indexCount)
     render.end()
-    return { x, y }
+    return crop
   }
   let star: Awaited<ReturnType<typeof createStar>> | undefined
   let singer: Awaited<ReturnType<typeof import('./knuffi/gpu.ts').createSinger>>
@@ -313,7 +297,7 @@ async function initialize(canvas: HTMLCanvasElement, assets: Assets, gpu: GPUDev
   let interior: GPURenderPipeline
   let interiorWarm = false
   let portal: GPUBindGroup
-  let nearGas: GPUTextureView
+  let nearGas: GPUTextureView, strandGas: GPUTextureView
   let flareGroups: GPUBindGroup[][]
   function attachment(view: GPUTextureView): GPURenderPassColorAttachment {
     return { view, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }
@@ -329,7 +313,7 @@ async function initialize(canvas: HTMLCanvasElement, assets: Assets, gpu: GPUDev
     visitor = false,
   ) {
     const colorAttachments = [attachment(view)]
-    if (pipeline === integrate) colorAttachments.push(attachment(nearGas))
+    if (pipeline === integrate) colorAttachments.push(attachment(nearGas), attachment(strandGas))
     const render = encoder.beginRenderPass({ colorAttachments })
     if (visitor) star?.behind(render)
     render.setPipeline(pipeline)
@@ -438,11 +422,11 @@ async function initialize(canvas: HTMLCanvasElement, assets: Assets, gpu: GPUDev
       performanceMode = quality === 'Performance'
       targets.forEach((t) => t.destroy())
       targets.length = 0
-      function target(width: number, height: number, label?: string) {
+      function target(width: number, height: number, label?: string, format: GPUTextureFormat = hdr) {
         const texture = gpu.createTexture({
           label,
           size: [width, height],
-          format: hdr,
+          format,
           usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
         })
         targets.push(texture)
@@ -451,12 +435,13 @@ async function initialize(canvas: HTMLCanvasElement, assets: Assets, gpu: GPUDev
       full = target(w, h, 'Scene radiance')
       const size = volumeSize(w, h, quality, compact)
       nearGas = target(...size, 'Gas to hull')
+      strandGas = target(...size, 'Gas to strands', 'rgba8unorm')
       volume = target(...size, 'Disk integral')
       star?.resize(volume, nearGas)
       shipGroup = bind(model, { buffer: motion }, null, null, nearGas, sampler, null, null, null, volume)
       flareGroups = fields.map((source) =>
         corona.views.map((air) =>
-          bind(flares, { buffer: frame }, null, null, nearGas, repeat, null, noise, source, null, air),
+          bind(flares, { buffer: frame }, null, null, nearGas, repeat, null, noise, source, volume, air, strandGas),
         ),
       )
       sceneGroups = fields.map((source) =>

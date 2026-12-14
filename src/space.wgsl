@@ -76,19 +76,22 @@ fn bearing(y:f32,x:f32) -> f32 {
 }
 
 fn polar(p:vec2f,r:f32) -> vec2f {
-  return vec2f(atan2(p.x,p.y)/TAU,clamp(log(r/2.44)/1.89,0.002,0.998));
+  return vec2f(atan2(p.x,p.y)/TAU,clamp(log(r/2.44)/LOG_RADIUS,0.002,0.998));
 }
 fn column(uv:vec2f) -> vec4f {
   return textureSampleLevel(fluid,linearRepeat,uv,0.0)*2.0 - vec4f(1.0);
 }
 
-// Two distances on the same curved ray. Each output holds integrated
-// emission in RGB and the surviving fraction of background light in A.
+// Disk and hull columns carry emission and transmission. The four
+// intermediate transmissions let coronal strands use the same ray.
 struct VolumeSample {
   @location(0) disk: vec4f,
   @location(1) nearGas: vec4f,
+  @location(2) strandGas: vec4f,
 }
 
+// #include "shaders/strandDepth.wgsl"
+// #include "shaders/pressure.wgsl"
 // #include "shaders/material.wgsl"
 // #include "shaders/eruption.wgsl"
 // #include "shaders/foreground.wgsl"
@@ -125,9 +128,10 @@ fn coverage(impact:f32,y:f32,node:f32) -> f32 {
   if (abs(radial.y)>0.38) { node = equator(radial.y,tangent.y); }
   let volume = coverage(impact,radial.y,node);
   let empty = vec4f(0.0,0.0,0.0,1.0);
-  if (volume<0.0001) { return VolumeSample(empty,empty); }
+  if (volume<0.0001) { return VolumeSample(empty,empty,vec4f(1.0)); }
   let gasPath = atmosphere(radial,tangent,dr,impact,invR,px);
-  return VolumeSample(mix(empty,gasPath.disk,volume),mix(empty,gasPath.nearGas,volume));
+  return VolumeSample(mix(empty,gasPath.disk,volume),mix(empty,gasPath.nearGas,volume),
+                      mix(vec4f(1.0),gasPath.strandGas,volume));
 }
 
 // Display coordinates to observer sky. Both lens paths use the same
@@ -246,8 +250,6 @@ fn needsPath(veil:vec4f) -> bool {
   return veil.a>0.005 || resolvedSurface(f.eye.xyz*invR,invR)>0.0;
 }
 
-// #include "shaders/pressure.wgsl"
-
 // The narrow, unresolved part of the disk has more than one image.
 // Approximate successive half-orbits near the critical curve by BC/c
 // per radian. Each crosses the pressure arm in fluid.wgsl at a different
@@ -265,8 +267,8 @@ fn echo(axis:vec2f,node:f32,span:f32,d:f32) -> vec3f {
   // Advect the visible knots forward to sample today's inner gas.
   var heat = 0.0;
   if (span<0.017) {
-    let omega = 2.81/(r*sqrt(r));
-    let gas = column(vec2f((azimuth+omega*delay)/TAU,log(r/2.44)/1.89));
+    let omega = ORBIT_RATE/(r*sqrt(r));
+    let gas = column(vec2f((azimuth+omega*delay)/TAU,log(r/2.44)/LOG_RADIUS));
     heat = clamp(2.6*gas.w+1.3*gas.z,-1.0,1.0)*(1.0-smoothstep(0.003,0.017,span));
   }
   // Higher orders crowd the critical curve. A hotter, less
@@ -346,14 +348,21 @@ fn scene(veil:vec4f,ray:vec3f,traced:bool,integrated:LightPath,activePath:bool) 
         let beaming = mix(clamp(1.0-0.105*angularMomentum,0.53,1.58),boost,smoothstep(1.55,2.95,phi));
         let narrow = min(length(fx),length(fy));
         let footprint = sqrt(spread*max(narrow,0.51*spread));
-        let disk = photosphere(point,r,footprint,angularMomentum,beam.velocity[i]);
+        // Near the hole one lensed pixel can cross several thin
+        // radial lanes. Their projected width also depends on the
+        // weaker derivative as the bank rotates the image.
+        let returning = smoothstep(0.098,0.111,invR)*smoothstep(1.45,2.07,phi);
+        let cone = length(vec2f(dot(fx,point),dot(fy,point)))/r;
+        let width = mix(footprint,max(footprint,cone),returning);
+        let disk = photosphere(point,r,width,angularMomentum,beam.velocity[i],returning);
         // Bending grows logarithmically near the rim. The brightest
         // part of a returned annulus spans roughly 1/7 of its distance
-        // to the critical curve. Let the first image taper into the
-        // unresolved ring once it narrows to a single pixel.
+        // to the critical curve. Fade the first resolved return by
+        // bend angle. It can occupy either slot when a crossing at
+        // the observer comes or goes on passing through the plane.
         let spine = smoothstep(4.5,18.0,d)*(1.0-smoothstep(1.46*PI,1.86*PI,phi));
         let unresolved = (1.0-smoothstep(0.11,0.225,delta))
-                       *smoothstep(PI-0.88,PI-0.36,phi)*select(1.0,1.0-spine,i==1);
+                       *smoothstep(PI-0.88,PI-0.36,phi)*(1.0-spine);
         let attenuate = mix(1.0,0.58,smoothstep(PI-0.055,PI+0.055,phi));
         let lit = disk.rgb*beaming*attenuate*(1.0-0.997*unresolved);
         radiance = mix(radiance,near*lit,fine*disk.a);

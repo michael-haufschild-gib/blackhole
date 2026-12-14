@@ -12,6 +12,7 @@ struct Tick { clock: vec4f }
 @group(0) @binding(4) var linearRepeat: sampler;
 @group(0) @binding(5) var vapor: texture_3d<f32>;
 
+// #include "shaders/pressure.wgsl"
 const TAU = 6.28318530718;
 fn spacing() -> vec3f { return 1.0/vec3f(textureDimensions(previous)); }
 
@@ -39,11 +40,11 @@ override layers:u32;
 fn evolve(@builtin(global_invocation_id) id: vec3u) {
   let CELL = spacing();
   let uv = (vec3f(id)+0.5)*CELL;
-  let r = 2.44*exp(1.89*uv.y);
-  let rate = (2.81/TAU)/(r*sqrt(r));
+  let r = 2.44*exp(LOG_RADIUS*uv.y);
+  let rate = (ORBIT_RATE/TAU)/(r*sqrt(r));
   let base = textureSampleLevel(disk,linearRepeat,uv.xy,0.0)*2.0-vec4f(1.0);
-  let sink = 0.03+0.65*(1.0-smoothstep(2.52,3.63,r));
-  let velocity = vec2f(rate,0.0)+(base.xy-vec2f(0.0,sink))*vec2f(60.0/1024.0,60.0/256.0);
+  let sink = inflow(r);
+  let velocity = vec2f(rate,0.0)+(base.xy-vec2f(0.0,sink))*vec2f(60.0/1024.0,CELL_RATE);
 
   // Replenish eddies in two co-orbiting fields. Stagger their renewal by
   // radius and height and compensate variance during the overlap.
