@@ -1,191 +1,156 @@
-// Five pipe pitches and an answering motif, in MIDI notes.
-const score = [
-  [
-    [38, 45, 53, 57, 64],
-    [76, 74],
-  ],
-  [[36, 43, 53, 57, 62], [69]],
-  [
-    [34, 41, 50, 57, 60],
-    [65, 72],
-  ],
-  [[31, 38, 53, 58, 62], []],
-  [
-    [33, 41, 53, 60, 67],
-    [72, 69],
-  ],
-  [[36, 43, 52, 55, 62], [67]],
-  [
-    [39, 46, 53, 55, 62],
-    [65, 67],
-  ],
-  [[38, 46, 53, 55, 62], [70]],
-  [
-    [34, 41, 50, 55, 60],
-    [74, 72],
-  ],
-  [[33, 41, 53, 60, 67], []],
-  [
-    [31, 38, 53, 58, 65],
-    [69, 70],
-  ],
-  [[33, 40, 55, 57, 62], [64]],
-] as const
+import type { Scene } from './music/notation.ts'
+import type { Score } from './music/score.ts'
 
-// Impulse response for the score only. No independent background source.
-function hallImpulse(ctx: BaseAudioContext, seconds: number) {
-  const buffer = ctx.createBuffer(2, Math.ceil(ctx.sampleRate * seconds), ctx.sampleRate)
-  for (let i = 0; i < 2; i++) {
-    const samples = buffer.getChannelData(i)
-    for (let j = 0; j < samples.length; j++) {
-      const t = j / ctx.sampleRate
-      const decay = Math.min(1, t * 15) * Math.exp(-1.65 * t)
-      samples[j] = (Math.random() * 2 - 1) * decay
-    }
-  }
-  return buffer
-}
-
-function bassVoice(ctx: AudioContext, master: GainNode) {
-  // Upper partials imply the same falling bass note on small speakers.
-  const wave = ctx.createPeriodicWave(
-    Float32Array.of(0, 0, 0.45, 0, 0, -0.24, 0, 0.12, 0),
-    Float32Array.of(0, 1, 0, 0.32, 0.21, 0, -0.18, 0, 0.1),
-  )
-  const bass = new OscillatorNode(ctx, { periodicWave: wave, frequency: 30 })
-  const pressure = new GainNode(ctx, { gain: 0 })
-  bass.connect(pressure).connect(master)
-  bass.start()
-
-  let tail = 0
-  let last = 0
-  return (t: number, surge: number, proximity: number, surf: number) => {
-    // Let the pitched accent decay on the audio clock.
-    tail = Math.max(surge, tail * Math.exp((last - t) * 1.1))
-    last = t
-    const depth = 0.77 + 0.28 * proximity + 0.15 * surf
-    bass.frequency.setTargetAtTime(30 + 19 * surge - 7 * tail, t, 0.15)
-    pressure.gain.setTargetAtTime(depth * (0.014 + 0.023 * proximity + 0.14 * tail), t, 0.085)
-  }
-}
-
-function graph(ctx: AudioContext) {
-  const master = new GainNode(ctx, { gain: 0 })
-  master.connect(ctx.destination)
-  const music = new GainNode(ctx)
-  music.connect(master)
-  const hall = new ConvolverNode(ctx, { buffer: hallImpulse(ctx, 4) })
-  const damping = new BiquadFilterNode(ctx, { frequency: 2300, Q: -3 })
-  music.connect(hall).connect(damping).connect(master)
-
-  const pipes = ctx.createPeriodicWave(
-    new Float32Array(9),
-    Float32Array.of(0, 1, 0.35, 0.16, 0.11, 0.035, 0.022, 0, 0.014),
-  )
-  const engine = new OscillatorNode(ctx, { periodicWave: pipes, frequency: 34 })
-  const thrust = new GainNode(ctx, { gain: 0 })
-  engine.connect(thrust).connect(master)
-  engine.start()
-
-  const bass = bassVoice(ctx, master)
-  return { ctx, master, music, pipes, engine, thrust, bass }
-}
-
-type Graph = ReturnType<typeof graph>
-
-function phrase({ ctx, music, pipes }: Graph, bar: number, start: number) {
-  const [chord, melody] = score[bar % score.length]
-  const length = 9 + 1.5 * Math.sin(bar * 1.48)
-
-  function note(midi: number, time: number, level: number, pan: number, bell = false) {
-    const osc = new OscillatorNode(ctx, { frequency: 440 * 2 ** ((midi - 69) / 12) })
-    const volume = new GainNode(ctx, { gain: 0 })
-    const stereo = new StereoPannerNode(ctx, { pan })
-    osc.connect(volume).connect(stereo).connect(music)
-    const gain = volume.gain
-    if (bell) {
-      gain
-        .setValueAtTime(0, time)
-        .linearRampToValueAtTime(level, time + 0.14)
-        .exponentialRampToValueAtTime(0.00001, time + 9)
-    } else {
-      osc.setPeriodicWave(pipes)
-      osc.detune.setValueAtTime(6 * pan, time).linearRampToValueAtTime(2 * pan, time + length)
-      gain
-        .setValueAtTime(0, time)
-        .linearRampToValueAtTime(level, time + 2.8)
-        .linearRampToValueAtTime(level * 0.72, time + length * 0.72)
-        .linearRampToValueAtTime(level * 0.9, time + length)
-        .linearRampToValueAtTime(0, time + length + 3.8)
-    }
-    osc.start(time)
-    osc.stop(time + (bell ? 9 : length + 3.8))
-  }
-
-  note(chord[0], start, 0.085, 0)
-  for (let i = 1; i < chord.length; i++) {
-    const width = 0.26 + 0.11 * i
-    const level = 0.051 - i * 0.006
-    note(chord[i], start + i * 0.14, level, -width)
-    note(chord[i], start + i * 0.21, level, width)
-  }
-  melody.forEach((pitch, i) => {
-    const pan = 0.53 * Math.sin(bar + i + 1)
-    const t = start + length * (0.32 + i * 0.38)
-    note(pitch, t, 0.039, pan, true)
-    note(pitch + 12, t + 0.45, 0.007, -pan, true)
-  })
-  return start + length
-}
-
+// One Web Audio clock. Construct and resume during the gesture, before
+// asking Vite for the score or making any instruments.
 export class Soundscape {
-  private audio?: Graph
+  private context?: AudioContext
+  private loading?: Promise<Score>
+  private playing?: Score
   private enabled = false
   private paused = false
-  private bar = 0
-  private next = 0
-  private last = -1
+  private revision = 0
   private sleep?: number
+  private pending?: { cancel(): void, changed(): void }
+
+  constructor(private unavailable?: () => void) {}
 
   async setEnabled(enabled: boolean) {
-    if (enabled) this.audio ??= graph(new AudioContext())
     this.enabled = enabled
-    await this.sync()
+    if (enabled) await this.wake()
+    else this.hold()
   }
 
   setPaused(paused: boolean) {
-    if (paused === this.paused) return
+    if (this.paused === paused) return
     this.paused = paused
-    void this.sync()
+    if (!this.enabled) return
+    if (paused) this.hold()
+    else this.restore()
   }
 
-  private async sync() {
-    if (!this.audio) return
-    const { ctx, master } = this.audio
+  update(scene: Scene) {
+    this.playing?.update(scene)
+  }
+
+  private restore() {
+    void this.wake().catch(() => this.unavailable?.())
+  }
+
+  // An OS interruption can stop the clock even on a visible page.
+  // Try once. A denied or stalled resume returns control to the HUD.
+  private changed(ctx: AudioContext) {
+    if (ctx !== this.context) return
+    if (this.pending) return this.pending.changed()
+    if (!this.enabled || this.paused) {
+      if (ctx.state === 'running' && this.sleep === undefined) this.hold()
+      return
+    }
+    if (ctx.state === 'running') return
+    if (ctx.state !== 'closed') {
+      this.silence()
+      return this.restore()
+    }
+    this.enabled = false
+    this.discard()
+    this.unavailable?.()
+  }
+
+  private discard(ctx = this.context) {
+    if (!ctx || this.context !== ctx) return
+    ctx.onstatechange = null
     window.clearTimeout(this.sleep)
-    if (this.enabled && !this.paused) {
-      master.gain.setTargetAtTime(0.8, ctx.currentTime, 0.18)
-      await ctx.resume()
-    } else {
-      master.gain.setTargetAtTime(0, ctx.currentTime, 0.045)
-      // Suspend after the fade. Context time (and thus the score) freezes.
-      this.sleep = window.setTimeout(() => void ctx.suspend(), 360)
+    this.context = this.loading = this.playing = undefined
+    if (ctx.state !== 'closed') void ctx.close().catch(() => {})
+  }
+
+  private async load(ctx: AudioContext) {
+    try {
+      const { Score } = await import('./music/score.ts')
+      return await Score.open(ctx)
+    } catch (error) {
+      // A mute, pause or newer gesture can supersede a failed load.
+      // Do not keep a rejected promise for the next activation.
+      this.discard(ctx)
+      throw error
     }
   }
 
-  update(throttle: number, boost: number, proximity: number, surf: number, surge = 0) {
-    if (!this.audio || !this.enabled || this.paused) return
-    const { ctx, music, thrust, engine } = this.audio
-    const t = ctx.currentTime
-    if (t - this.last < 1 / 30) return
-    this.last = t
-    // Schedule whole overlapping phrases on the audio clock ahead of the frame loop.
-    if (t + 3 > this.next) {
-      this.next = phrase(this.audio, this.bar++, Math.max(this.next, t + 0.02))
+  private begin() {
+    this.pending?.cancel()
+    this.pending = undefined
+    window.clearTimeout(this.sleep)
+    this.sleep = undefined
+    return ++this.revision
+  }
+
+  // Some browsers leave resume() pending until another user gesture.
+  // Others settle it before the clock actually leaves interruption.
+  private async activate(ctx: AudioContext) {
+    const unlocked = ctx.resume()
+    const prepared = this.loading ??= this.load(ctx)
+    const ready = Promise.all([prepared, unlocked])
+    let timer: number | undefined
+    try {
+      return await new Promise<Score | undefined>((resolve, reject) => {
+        let score: Score | undefined
+        const changed = () => {
+          if (ctx.state === 'closed') reject(new Error('Audio context closed'))
+          if (score && ctx.state === 'running') resolve(score)
+        }
+        // A mute cancels the unlock immediately. Let the shared graph
+        // finish or be discarded before a waiting caller can retry.
+        const cancel = () => { void prepared.then(() => resolve(undefined), reject) }
+        this.pending = { changed, cancel }
+        timer = window.setTimeout(() => reject(new Error('Audio activation timed out')), 4000)
+        ready.then(([loaded]) => {
+          score = loaded
+          changed()
+        }, reject)
+      })
+    } finally {
+      window.clearTimeout(timer)
     }
-    this.audio.bass(t, surge, proximity, surf)
-    engine.frequency.setTargetAtTime(34 + 10 * throttle + 17 * boost - 5 * proximity, t, 0.35)
-    thrust.gain.setTargetAtTime(0.015 + 0.047 * throttle + 0.056 * boost + 0.034 * proximity, t, 0.19)
-    music.gain.setTargetAtTime(0.75 + 0.2 * proximity + 0.2 * surf, t, 1.8)
+  }
+
+  private async wake() {
+    const stamp = this.begin()
+    try {
+      if (this.context?.state === 'closed') this.discard()
+      const ctx = this.context ??= new AudioContext()
+      ctx.onstatechange = () => this.changed(ctx)
+      const score = await this.activate(ctx)
+      if (stamp !== this.revision) return
+      this.pending = undefined
+      if (this.paused) this.hold()
+      else this.playing = score
+    } catch (error) {
+      if (stamp !== this.revision) return
+      this.pending = undefined
+      this.enabled = false
+      this.discard()
+      throw error
+    }
+  }
+
+  private silence() {
+    this.playing?.quiet()
+    this.playing = undefined
+  }
+
+  private hold() {
+    const stamp = this.begin()
+    const ctx = this.context
+    if (!ctx) return
+    this.silence()
+    // Finish the click-free fade before suspending. A rapid unmute
+    // must not be undone by an older suspend request.
+    this.sleep = window.setTimeout(() => {
+      if (stamp !== this.revision) return
+      this.sleep = undefined
+      void ctx.suspend().catch(() => {
+        if (stamp === this.revision) this.discard(ctx)
+      })
+    }, 196)
   }
 }
