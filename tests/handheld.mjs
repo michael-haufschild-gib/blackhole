@@ -90,7 +90,7 @@ async function checkInsets(page, width, height, side = 0) {
 
 async function checkLaunch(page) {
   assert.equal(await page.locator('#guide .key-tip:visible').count(), 0, 'no keyboard shortcuts on touch')
-  assert.match(await page.locator('#motion-tip').innerText(), /guided tour/i)
+  assert.doesNotMatch(await page.locator('#guide').innerText(), /guided tour|WASD|steer/i)
   for (const [width, height] of [[280, 653], [320, 240], [320, 568], [568, 320], [844, 390], [390, 844]]) {
     await page.setViewportSize({ width, height })
     assert.match(await page.locator('#touch-tip:visible').innerText(), /drag to take over/i)
@@ -159,9 +159,15 @@ export async function testHandheld(browser, baseURL) {
     await page.locator('#start').tap()
     await page.getByRole('button', { name: 'Mute sound' }).waitFor()
     await selected(page, 'tour')
+    const speed = page.locator('#playback-speed')
+    for (const rate of [2, 4, 1]) {
+      await speed.tap()
+      assert.equal(await speed.innerText(), rate + '×')
+      await selected(page, 'tour')
+    }
     await exerciseTouch(page, await page.context().newCDPSession(page))
     for (const [width, height, inset] of [
-      [320, 568], [360, 640], [390, 844], [568, 320, 44], [667, 375], [844, 390, 59],
+      [320, 568], [360, 640], [390, 844], [412, 834], [568, 320, 44], [667, 375], [844, 390, 59],
     ]) await checkInsets(page, width, height, inset)
 
     await modeChanges(page)

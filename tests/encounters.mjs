@@ -395,8 +395,10 @@ try {
   for (const gl of [false, true]) await descent(browser, server.resolvedUrls.local[0], gl)
   for (const parallel of [true, false]) await prewarm(browser, server.resolvedUrls.local[0], parallel)
   for (const gl of [false, true]) await retry(browser, server.resolvedUrls.local[0], gl)
-  for (const phone of [false, true]) await tour(browser, server.resolvedUrls.local[0], phone)
-  await tour(browser, server.resolvedUrls.local[0], false, true)
+  for (const phone of [false, true]) {
+    for (const rate of [1, 4]) await tour(browser, server.resolvedUrls.local[0], { phone, rate })
+  }
+  await tour(browser, server.resolvedUrls.local[0], { replay: true })
   for (const phone of [false, true]) await encounters(browser, server.resolvedUrls.local[0], phone)
 } finally {
   await browser?.close()

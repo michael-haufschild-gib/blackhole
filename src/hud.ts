@@ -9,6 +9,7 @@ import {
   ChevronUp,
   createElement,
   EyeOff,
+  Gauge,
   Joystick,
   Keyboard,
   Maximize,
@@ -30,6 +31,7 @@ import {
   X,
   type IconNode,
 } from 'lucide'
+import { bindSliders } from './hud/sliders.ts'
 import type { Descent } from './flight/descent.ts'
 import { DEFAULT_SPIN } from './render/lens.ts'
 import { DEFAULT_DOPPLER, type Camera, type Flight, type Mode } from './flight.ts'
@@ -75,7 +77,7 @@ const afterEntry = [Move, 'Drag after entry'] as const
 const launchGuide = {
   start: [[Move, 'Drag to rotate'], [Mouse, 'Scroll to zoom'], [MoveDiagonal, 'Pinch to zoom']],
   free: [[Move, 'Drag to look'], ['WASD', 'Fly and turn'], [Joystick, 'Stick to fly']],
-  tour: [[Route, 'Guided tour'], [Move, 'Steer to take over'], [Move, 'Drag to take over']],
+  tour: [null, ['WASD', 'to take over'], [Move, 'Drag to take over']],
   dive: [[Orbit, 'Auto dive'], afterEntry, afterEntry],
 } as const
 
@@ -83,22 +85,6 @@ function tip(id: string, [symbol, label]: readonly [IconNode | string, string]) 
   const marker = typeof symbol === 'string' ? document.createElement('kbd') : icon(symbol)
   if (typeof symbol === 'string') marker.textContent = symbol
   byId(id).replaceChildren(marker, ' ' + label)
-}
-
-const sliders = [
-  ['Time scale', 0.1, 2, 0.1],
-  ['Exposure', 0.25, 2.5, 0.05],
-  ['Bloom', 0, 3, 0.05],
-  ['Disk light', 0, 3, 0.05],
-  ['Stars', 0, 3, 0.05],
-  ['Doppler color', 0, 1, 0.05],
-  ['Black hole spin', 0, 0.999, 0.001],
-] as const
-
-function sliderValue(label: string, n: number) {
-  if (label === 'Time scale') return n.toFixed(1) + '×'
-  if (label === 'Black hole spin') return n.toFixed(3)
-  return Math.round(n * 100) + '%'
 }
 
 export class Hud {
@@ -205,34 +191,12 @@ export class Hud {
     this.qualities.forEach((button) => {
       button.onclick = () => this.setQuality(button.textContent as Quality)
     })
-    const resetSliders = sliders.map(([label, min, max, step], index) => {
-      const row = document.createElement('label')
-      const slider = document.createElement('input')
-      const value = document.createElement('span')
-      const initial = index === 0 ? this.rate : this.look[index - 1]
-      Object.assign(slider, { type: 'range', min, max, step, value: initial })
-      slider.setAttribute('aria-label', label)
-      value.setAttribute('aria-hidden', 'true')
-      const change = () => {
-        const n = slider.valueAsNumber
-        if (index === 0) this.rate = n
-        else this.look[index - 1] = n
-        slider.style.setProperty('--position', ((n - min) / (max - min)) * 100 + '%')
-        value.textContent = sliderValue(label, n)
-        slider.setAttribute('aria-valuetext', value.textContent)
-      }
-      slider.oninput = change
-      change()
-      row.append(label, slider, value)
-      byId('sliders').append(row)
-      return () => {
-        slider.value = String(initial)
-        change()
-      }
-    })
+    const speed = byId<HTMLButtonElement>('playback-speed')
+    speed.prepend(icon(Gauge))
+    const resetSliders = bindSliders(byId('sliders'), speed, this.look, rate => { this.rate = rate })
     byId('reset-settings').onclick = () => {
       this.setQuality('Auto')
-      resetSliders.forEach((reset) => reset())
+      resetSliders()
     }
     byId('reset-view').prepend(icon(RotateCcw))
     byId('reset-view').onclick = () => this.reset()
@@ -245,7 +209,8 @@ export class Hud {
     let enabled = true
     const [motion, desktop, touch] = launchGuide[dive ? 'dive' : this.flight.mode]
     const hiddenStick = this.hidden && !dive && this.flight.mode === 'free'
-    tip('motion-tip', motion)
+    if (motion) tip('motion-tip', motion)
+    else byId('motion-tip').hidden = true
     tip('desktop-tip', desktop)
     tip('touch-tip', hiddenStick ? [Pointer, 'Tap to show controls'] : touch)
     tip('shortcut-tip', dive ? ['B', 'Look back'] : ['?', 'Controls'])
@@ -332,6 +297,10 @@ export class Hud {
     this.onPause(this.paused)
   }
 
+  preparingSound(busy: boolean) {
+    byId('sound').ariaBusy = busy ? 'true' : null
+  }
+
   async toggleSound() {
     this.sound = !this.sound
     const desired = this.sound
@@ -392,7 +361,7 @@ export class Hud {
   private handoff(inside: boolean) {
     const exterior = '.bottom, #settings-button, #help, #flight-pad'
     // Park existing focus on the scene during the fade. A fresh Tab
-    // reaches sound, pause and the two descent actions in order.
+    // reaches the playback controls before the descent actions.
     if (document.activeElement?.closest(inside ? '#hud' : '#fall-controls')) {
       byId(inside ? 'space' : 'pause').focus({ preventScroll: true })
     }
@@ -444,6 +413,7 @@ export class Hud {
     if (!dive) {
       if (body.dataset.descent) {
         this.handoff(false)
+        byId('playback-speed').hidden = false
         delete body.dataset.descent
         byId('space').setAttribute('aria-label', 'Black hole flight simulation')
         byId('space').setAttribute('aria-description', 'Press ? for flight controls.')
@@ -464,6 +434,8 @@ export class Hud {
       byId('space').setAttribute('aria-label', description)
       byId('space').setAttribute('aria-description', 'Press R to reset flight.')
     }
+    // The live performance stays at 1×. Keep the chosen speed for replay.
+    byId('playback-speed').hidden = !dive.steerable
     byId('turn').hidden = !dive.steerable
     const action = dive.behind ? 'Look ahead' : 'Look back'
     write(byId('turn').querySelector('span')!, action)

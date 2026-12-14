@@ -8,7 +8,7 @@ import { count, offset } from '../../src/knuffi/joints.ts'
 // Exercise the real launch, scheduler, controls and route at 60 Hz.
 // Sample graphics calls at landmarks to avoid drawing minutes of
 // redundant frames. Report submission counts, not a synthetic frame rate.
-function instrument({ phone, starSize, poseSize, limit, arrival, replay }) {
+function instrument({ phone, starSize, poseSize, limit, arrival, replay, rate }) {
   const pending = []
   const frames = {}
   const log = { frames, requests: [], orbit: 0, stars: 0, poses: [], samples: 0 }
@@ -37,7 +37,7 @@ function instrument({ phone, starSize, poseSize, limit, arrival, replay }) {
 
   function star(tide) {
     if (tide[3] === 0 && tide[20] > 0) return 'rehearsal'
-    log.launch ??= clock
+    log.launch ??= clock / rate
     if (tide[0] < log.age) throw Error('Second encounter during the uninterrupted Tour')
     log.age = tide[0]
     log.impact ||= tide[23] > 0.94 && tide[26] > 1
@@ -152,12 +152,15 @@ function instrument({ phone, starSize, poseSize, limit, arrival, replay }) {
     window.requestAnimationFrame = fn => { next = fn; return 1 }
     try {
       document.querySelector('#start').click()
+      for (let speed = 1; speed < rate; speed *= 2) document.querySelector('#playback-speed').click()
       if (replay) {
         document.querySelector('#camera').click()
         document.querySelector('[data-camera="Wide"]').click()
       }
       for (let tick = 0; tick < 60 * seconds + lead; tick++) {
-        clock = (tick - lead) / 60
+        // Exterior landmarks are in simulation seconds. Admission
+        // uses real seconds so graphics work still has to pass rehearsal.
+        clock = (tick - lead) * rate / 60
         if (clock === 0 && replay) {
           document.querySelector('#respawn').click()
           log.camera = document.querySelector('#camera').getAttribute('aria-label')
@@ -203,7 +206,7 @@ function passage({ edge, cross0, cross2, cross4, threshold, fall0, fall1, fall2 
   assert.ok(fall2.sum > 0, 'light never returned')
 }
 
-function verify(log, phone) {
+function verify(log, phone, rate) {
   const { frames, warm, entry } = log
   assert.equal(log.mode, 'tour')
   assert.equal(log.descent, 'arrival')
@@ -213,13 +216,14 @@ function verify(log, phone) {
   assert.ok(warm.radius > 3.5 && warm.radius < 4.55 && entry - warm.clock > 10, 'Late or premature prewarm')
   assert.ok(log.orbit > 2 * Math.PI && Math.abs(log.radius - LIMIT) < 0.005, 'Lost the spiral')
   passage(frames)
-  assert.ok(Math.abs(log.inside - entry - CROSSING) < 0.02, 'clock stalled at the horizon')
-  assert.ok(log.first >= CROSSING && log.first < CROSSING + 0.02 && frames.fall3.peak > 80)
+  const tolerance = Math.max(0.02, rate / 60)
+  assert.ok(Math.abs(log.inside - entry - CROSSING) < tolerance, 'clock stalled at the horizon')
+  assert.ok(log.first >= CROSSING && log.first < CROSSING + tolerance && frames.fall3.peak > 80)
   assert.ok(log.poses.length >= 20 && Math.max(...log.poses) > 0.5 && Math.min(...log.poses) < 0.2,
     'Missing live performance after arrival')
 }
 
-export async function tour(browser, baseURL, phone = false, replay = false) {
+export async function tour(browser, baseURL, { phone = false, replay = false, rate = 1 } = {}) {
   const page = await browser.newPage({
     baseURL, hasTouch: phone, isMobile: phone,
     viewport: phone ? { width: 360, height: 640 } : { width: 640, height: 400 },
@@ -237,7 +241,7 @@ export async function tour(browser, baseURL, phone = false, replay = false) {
   const create = phone ? 'createGL' : 'createGPU'
   try {
     await page.addInitScript(instrument, { phone, starSize: uniformFloats, poseSize: offset(count),
-      limit: LIMIT, arrival: ARRIVAL, replay })
+      limit: LIMIT, arrival: ARRIVAL, replay, rate })
     await page.route('**' + module, route => route.fulfill({
       contentType: 'text/javascript',
       body: `import { ${create} as open } from '${module}?real'
@@ -257,9 +261,9 @@ export async function tour(browser, baseURL, phone = false, replay = false) {
       assert.ok(log.watched > 25, 'did not interrupt a star in flight')
       assert.equal(log.camera, 'Wide')
     }
-    verify(log, phone)
+    verify(log, phone, rate)
     console.log(phone ? 'Compact' : 'Desktop', 'unsteered Tour', {
-      sampled: log.samples, uploads: log.stars, prewarm: log.warm.clock, entry: log.entry, poses: log.poses.length,
+      rate, sampled: log.samples, uploads: log.stars, prewarm: log.warm.clock, entry: log.entry, poses: log.poses.length,
     })
   } finally {
     await page.close()

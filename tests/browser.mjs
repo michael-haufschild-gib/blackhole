@@ -70,9 +70,40 @@ async function navigation(page) {
   await selected(page, 'Start', 'Chase')
 }
 
+async function speedControl(page) {
+  const button = page.locator('#pause + #playback-speed')
+  const slider = page.getByRole('slider', { name: 'Time scale', includeHidden: true })
+  assert.equal(await button.count(), 1, 'missing animation speed beside pause')
+  assert.ok(await button.locator('svg').isVisible())
+  for (const rate of [1, 2, 4]) {
+    assert.equal(await button.innerText(), rate + '×')
+    assert.equal(await slider.inputValue(), String(rate))
+    const next = rate === 4 ? 1 : rate * 2
+    assert.match(await button.getAttribute('aria-label'), new RegExp('speed.*' + rate + '×.*' + next + '×', 'i'))
+    if (rate === 2) await button.press('Enter')
+    else await button.click()
+  }
+  assert.equal(await button.innerText(), '1×')
+  assert.ok(await page.getByRole('button', { name: 'Resume', exact: true }).isVisible())
+  await page.locator('#settings-button').click()
+  await slider.press('ArrowRight')
+  assert.equal(await button.innerText(), '1.1×')
+  await page.keyboard.press('Escape')
+  await button.click()
+  assert.equal(await slider.inputValue(), '2')
+  await page.locator('#settings-button').click()
+  await slider.press('End')
+  assert.equal(await button.innerText(), '4×')
+  await page.locator('#reset-settings').click()
+  assert.equal(await button.innerText(), '1×')
+  await page.keyboard.press('Escape')
+  await selected(page, 'Tour', 'Chase')
+}
+
 async function pauseAndResume(page) {
   await page.keyboard.press('Space')
   await page.getByRole('button', { name: 'Resume', exact: true }).waitFor()
+  await speedControl(page)
   await page.keyboard.press('c')
   await selected(page, 'Tour', 'Pilot')
   const still = await page.evaluate(frameStats, true)
@@ -109,7 +140,10 @@ try {
     await page.waitForSelector('#boot', { state: 'detached', timeout: 10000 })
     assert.equal(await page.locator('html').getAttribute('data-renderer'), renderer)
     if (url === '/' || url === '/?view=tour') {
-      assert.match(await page.locator('#guide').innerText(), /guided tour/i)
+      const guide = await page.locator('#guide').innerText()
+      assert.doesNotMatch(guide, /guided tour|steer/i)
+      assert.match(guide, /WASD\s+to take over/)
+      assert.equal(await page.locator('#desktop-tip kbd').innerText(), 'WASD')
       assert.equal(await page.locator('#radius').textContent(), '48.0')
     }
     await page.locator('#start').click()

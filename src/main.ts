@@ -1,4 +1,4 @@
-import { Flight } from './flight.ts'
+import { Flight, isSteering } from './flight.ts'
 import { Effect } from './render/effect.ts'
 import { Tides } from './render/tides.ts'
 import { CROSSING, FLIGHT_STEP, FULL_SHADOW } from './flight/descent.ts'
@@ -215,8 +215,19 @@ function run(engine: Renderer) {
       waitingSince = Infinity
     }
   }
-  function advance(dt: number) {
-    flight.update(dt, controls(), tides.age)
+  function simulate(dt: number, rate: number) {
+    // Keep turns, thrust and the tracking camera on short physics
+    // steps even at 4×. Only submit the resulting pose to the GPU.
+    const steering = controls()
+    const steps = flight.descent ? 1 : Math.ceil(rate)
+    for (let i = 0; i < steps; i++) {
+      flight.update(dt / steps, steering, tides.age, rate)
+      if (flight.descent) break
+    }
+  }
+
+  function advance(dt: number, rate: number) {
+    simulate(dt, rate)
     preparePassage()
     const crossed = !!flight.descent && flight.descent.elapsed >= CROSSING
     if (crossed && !passage.ready) waiting()
@@ -240,7 +251,12 @@ function run(engine: Renderer) {
       throttle: flight.throttle, boost: flight.boost, proximity: Math.min(1, 3 / flight.radius),
       surf: flight.surf, surge: flight.surge, starAge: tides.age, shock: tides.shock,
       tour: flight.tourScore, descent: flight.descent?.elapsed,
-      heading: inside ? -frame[14] : 1, rate,
+      // A glance into the sky changes the voicing. Only radial motion
+      // toward the hole can bring in the crossing chord.
+      heading: inside ? -frame[14] : -(frame[0]*frame[12] + frame[1]*frame[13] + frame[2]*frame[14]) / flight.radius,
+      altitude: inside ? 0 : frame[1] / flight.radius,
+      inbound: inside ? 0 : flight.inwardSpeed,
+      rate, playback: 1,
     })
     if (inside) {
       engine.descend(frame)
@@ -268,8 +284,25 @@ function run(engine: Renderer) {
     dirty = false
     count++
   }
+  // The score is created after Start, on the user's gesture. Hold the
+  // opening frame until it can play, unless they mute or take control.
+  let priming = false
+  function preparingSound() {
+    const hold = sound.preparing && flight.touring && flight.time === 0 && !isSteering(controls())
+    if (priming !== hold) {
+      priming = hold
+      hud.preparingSound(hold)
+      previous = 0
+      resetMeter()
+    }
+    return hold
+  }
   function active(now: number) {
     if (document.hidden) return false
+    if (preparingSound()) {
+      if (dirty) preview()
+      return false
+    }
     if (paused !== hud.paused) {
       paused = hud.paused
       previous = 0
@@ -289,7 +322,7 @@ function run(engine: Renderer) {
     const dive = flight.descent
     const rate = dive?.rate(hud.rate) ?? hud.rate
     const step = dive ? dive.step(elapsed, rate, passage.ready) : Math.min(FLIGHT_STEP, elapsed) * rate
-    advance(hud.paused ? 0 : step)
+    advance(hud.paused ? 0 : step, rate)
     render(elapsed, rate)
     present()
   }

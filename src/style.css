@@ -118,6 +118,13 @@ button:active { transform: scale(.95); }
 }
 .top h1 img { display: block; }
 .tools { --tool-gap: 5px; gap: var(--tool-gap); }
+#playback-speed {
+  min-width: 58px;
+  gap: 4px;
+  font: 620 14px/1 var(--numbers);
+  font-variant-numeric: tabular-nums;
+}
+#playback-speed.adjusted { color: #ffddac; background-color: #ffca801a; }
 #settings-button { max-width: 44px; }
 #help { margin-left: 11px; max-width: 11em; backdrop-filter: blur(14px); }
 #help svg { width: 19px; }
@@ -330,8 +337,16 @@ kbd {
   .top h1 { font-size: 13px; gap: 7px; letter-spacing: .18em; }
   .top h1 img { width: 30px; }
   .tools button svg { width: 18px; }
+  #playback-speed { min-width: 48px; font-size: 13px; gap: 2px; }
 }
-@media (max-width: 390px) {
+@media (max-width: 432px) {
+  .top h1 { font-size: 11px; gap: 5px; letter-spacing: .12em; }
+  .top h1 img { width: 25px; }
+}
+@media (max-width: 384px) {
+  .top:has(#fullscreen:not([hidden])) h1 span { display: none; }
+}
+@media (max-width: 399px) {
   :root { --inset: 12px; }
   .modes button { padding-inline: 11px; }
   .telemetry dt { letter-spacing: .12em; }
@@ -342,8 +357,6 @@ kbd {
   #quality button { font-size: 12px; }
 }
 @media (max-width: 365px) {
-  .top h1 { font-size: 11px; gap: 5px; letter-spacing: .14em; }
-  .top h1 img { width: 25px; }
   #camera span { display: none; }
   .modes button { font-size: 12px; padding-inline: 9px; gap: 5px; }
   .shortcuts, .actions button { font-size: 12px; }
@@ -352,6 +365,12 @@ kbd {
 @media (max-width: 345px) {
   .top h1 span { display: none; }
   .top h1 img { width: 30px; }
+}
+@media (max-width: 329px) {
+  .tools button, #playback-speed { min-width: 0; width: 14.4vw; }
+  .tools #playback-speed svg { width: 15px; }
+  #playback-speed { gap: 1px; font-size: 12px; }
+  .top h1 img { width: 8vw; }
 }
 @media (max-height: 690px) {
   dialog:not(#cameras) { padding: 0 16px 16px; scroll-padding-top: 60px; }

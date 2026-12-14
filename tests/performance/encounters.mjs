@@ -30,6 +30,7 @@ function instrument({ starSize, poseSize, arrival, vaultUploads }) {
       count.exterior++
     } else if (vaultUploads.includes(data.length) && data[32] < 0) {
       count.interior++
+      count.delta = data[3] - count.elapsed
       count.elapsed = data[3]
       count.heading = data[14]
       count.jaw = data[24]
@@ -151,9 +152,16 @@ async function inside(page) {
   await page.locator('#pause').click()
   await page.waitForTimeout(100)
   const frozen = (await count()).elapsed
+  const speed = page.locator('#playback-speed')
+  await speed.click()
+  assert.equal(await speed.innerText(), '2×')
   await page.waitForTimeout(120)
   assert.equal((await count()).elapsed, frozen)
   await page.locator('#pause').click()
+  for (const rate of [2, 4, 1]) {
+    if (rate !== 2) await speed.click()
+    await page.waitForFunction(step => Math.abs(window.counter.delta - step) < 0.00004, rate * FLIGHT_STEP)
+  }
   // Each rendered frame advances one flight step. Allow 15 fps on slow GPUs.
   const refocused = REFOCUS + 0.4
   const timeout = Math.ceil(1000 * refocused / (15 * FLIGHT_STEP))
@@ -163,6 +171,7 @@ async function inside(page) {
   assert.equal(await page.locator('#hud').evaluate(hud => getComputedStyle(hud, '::before').opacity), '0')
   const landed = await count()
   assert.ok(landed.elapsed >= ARRIVAL)
+  assert.ok(await speed.isHidden())
   assert.equal(landed.exterior, entry.exterior)
 }
 
@@ -200,6 +209,7 @@ async function performanceAtCenter(page, phone) {
   else await page.keyboard.press('r')
   await page.waitForSelector('body:not([data-descent])')
   assert.ok(await page.locator('#camera').evaluate(button => !button.closest('[inert]')))
+  assert.ok(await page.locator('#playback-speed').isVisible())
   await page.getByRole('button', { name: 'Start', exact: true }).waitFor()
   await page.waitForFunction(n => window.counter.exterior > n, still.exterior)
 }
