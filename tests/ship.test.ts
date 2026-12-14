@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { SKIM_START, TOUR_LEAD_IN } from '../src/flight/tour.ts'
 import { Flight } from '../src/flight.ts'
 
-const idle = { thrust: 0, strafe: 0, rise: 0, boost: false, yaw: 0, pitch: 0 }
+const idle = { thrust: 0, turn: 0, rise: 0, boost: false, yaw: 0, pitch: 0 }
 
 function advance(f: Flight, ticks: number) {
   for (let i = 0; i < ticks; i++) f.update(1 / 60, idle)
@@ -13,15 +14,24 @@ function podAxis(f: Flight) {
   return Math.atan2(frame[29] - frame[25], (frame[24] - frame[28]) * frame[7])
 }
 
+// Undo the camera's off-axis projection. A bank during a tour changes
+// the apparent pod angle even when the ring completes a full turn.
+function phase(f: Flight) {
+  const { ship } = f.frame(1.6, 900, [1, 1, 1, 1])
+  assert.ok(ship)
+  const y = ship[13] / ship[15]
+  return Math.atan2(ship[1] - y * ship[3], ship[5] - y * ship[7])
+}
+
 test('opposing engine pods turn continuously at the same rate in every flight mode', () => {
-  for (const mode of ['orbit', 'surf', 'free'] as const) {
-    for (const camera of ['Chase', 'Flyby', 'Wide'] as const) {
+  for (const mode of ['start', 'tour', 'free'] as const) {
+    for (const camera of ['Chase', 'Wide'] as const) {
       const f = new Flight()
       f.select(mode)
       f.camera = camera
-      advance(f, 300)
+      advance(f, mode === 'tour' ? 0 : 300)
       let previous = podAxis(f)
-      let total = 0
+      let last = phase(f), total = 0
       for (let second = 0; second < 16; second++) {
         advance(f, 60)
         const angle = podAxis(f)
@@ -30,7 +40,9 @@ test('opposing engine pods turn continuously at the same rate in every flight mo
           turn > 0.22 && turn < 0.62,
           mode + ' ' + camera + ' roll stalled or jumped, radians/s=' + turn,
         )
-        total += turn
+        const next = phase(f)
+        total += Math.atan2(Math.sin(next - last), Math.cos(next - last))
+        last = next
         previous = angle
       }
       assert.ok(Math.abs(total - 2 * Math.PI) < 0.31, 'wheel failed to complete one turn in ' + mode)
@@ -52,16 +64,23 @@ function pose(f: Flight, aspect: number) {
 test('a nearby craft shrinks against the disk as the chase camera pulls back', () => {
   for (const aspect of [1.78, 1, 0.46]) {
     const f = new Flight()
+    f.zoom(-0.6)
+    f.zoom(-0.3)
+    advance(f, 240)
     const near = pose(f, aspect)
-    f.distant()
-    const far = pose(f, aspect)
-    assert.ok(far.distance > 2.5 * near.distance && far.size < 0.42 * near.size, 'lost distance at 72 Rs')
-    f.reset()
     f.camera = 'Wide'
     assert.ok(pose(f, aspect).size < 0.62 * near.size, 'Wide still reads as a giant ship')
-    f.flyby()
-    assert.ok(pose(f, aspect).size > 0.15, 'close Flyby no longer reveals the crew modules')
-    f.grazing()
+    f.camera = 'Chase'
+    for (let i = 0; i < 3; i++) f.zoom(0.6)
+    advance(f, 240)
+    const far = pose(f, aspect)
+    assert.ok(far.distance > 2.5 * near.distance && far.size < 0.42 * near.size, 'lost distance at 72 Rs')
+    f.tour()
+    advance(f, TOUR_LEAD_IN * 60)
+    assert.ok(pose(f, aspect).size > 0.15, 'close pass no longer reveals the crew modules')
+    advance(f, (SKIM_START + 1) * 60)
+    f.select('free')
+    advance(f, 300)
     assert.ok(pose(f, aspect).size < 0.036, 'Free craft too large at grazing altitude')
   }
 })
@@ -70,7 +89,9 @@ test('near hull has bounded parallax while steering and eases back into formatio
   const f = new Flight()
   const coasting = new Flight()
   for (const flight of [f, coasting]) {
-    flight.select('surf')
+    flight.tour()
+    advance(flight, (TOUR_LEAD_IN + SKIM_START + 1) * 60)
+    flight.select('free')
     advance(flight, 300)
   }
   function displacement() {
@@ -87,7 +108,7 @@ test('near hull has bounded parallax while steering and eases back into formatio
 })
 
 test('disk illumination follows the source as the hull rolls and the viewer banks', () => {
-  for (const camera of ['Flyby', 'Chase', 'Wide'] as const) {
+  for (const camera of ['Chase', 'Wide'] as const) {
     const f = new Flight()
     f.camera = camera
     for (const dy of [0, 0.55, -1.13]) {

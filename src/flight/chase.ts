@@ -1,34 +1,23 @@
 import type { Flight } from '../flight.ts'
-import { basis, clamp, damp, dot, ease, ORBIT_R, scaled, smooth, type Vec } from './geometry.ts'
-import { tourFraming, TOUR_DURATION } from './tour.ts'
+import { arc, basis, clamp, damp, dot, ease, ORBIT_R, scaled, smooth, type Vec } from './geometry.ts'
+import { tourFraming } from './tour.ts'
 
 const { sin, cos } = Math
+export const shipFloats = 40
 
 // The local origin travels with the ship. One mesh radius represents 32 m.
 // At the scale of the hole even a kilometre of separation disappears
 // if added directly to the float32 world position. Use the same lens
 // for both passes, but keep the chase camera in local units.
-function standoff(
-  f: Flight,
-  aspect: number,
-  flyby: boolean,
-  wide: boolean,
-  sweep: number,
-  orbit: number,
-  lens: number,
-) {
+function standoff(f: Flight, wide: boolean, orbit: number) {
   const pullback = 1 + 1.36 * Math.max(0, f.radius / ORBIT_R - 1)
-  if (flyby) {
-    const portrait = Math.min(1, 0.88 * aspect + 0.115)
-    return 1 / (lens * portrait * (0.31 - 0.108 * sweep))
-  }
-  const chase = ease(ease(102, 254, f.surf), 196, orbit)
+  const chase = ease(ease(146, 254, f.surf), 196, orbit)
   const distance = wide ? 296 : chase
   return distance * pullback
 }
 
 export class Chase {
-  private shipBuffer = new Float32Array(36)
+  private shipBuffer = new Float32Array(shipFloats)
   private wheelAngle = 0
   private x = 0
   private y = 0
@@ -36,6 +25,17 @@ export class Chase {
   private tilt = 0
   private shot = tourFraming(0)
   private tracking = 0
+  private yaw = 0
+  private pitch = 0
+  private leveling = 0
+
+  // Keep the hull where the pilot last saw it, even if the handoff
+  // reverses before the chase camera finishes centering.
+  level(yaw: number, pitch: number) {
+    this.yaw = arc(yaw + this.yaw * smooth(this.leveling))
+    this.pitch = arc(pitch + this.pitch * smooth(this.leveling))
+    this.leveling = 1
+  }
 
   steer(dx: number, dy: number) {
     this.pan = clamp(this.pan + dx, -1, 1)
@@ -47,8 +47,9 @@ export class Chase {
     // chase mount while steering and wheel rotation remain responsive.
     if (tourTime !== undefined) {
       this.shot = tourFraming(tourTime)
-      this.tracking = clamp((TOUR_DURATION - tourTime) / 13, 0, 1)
+      this.tracking = 1
     } else this.tracking = Math.max(0, this.tracking - dt / 5)
+    this.leveling = Math.max(0, this.leveling - dt / 3)
     // Keep the ring on the pilot's clock. The orbit slows near the disk,
     // while the ship keeps rolling once every sixteen flight seconds.
     this.wheelAngle = (this.wheelAngle + (dt * Math.PI) / 8) % (2 * Math.PI)
@@ -60,37 +61,21 @@ export class Chase {
     this.tilt *= decay
   }
 
-  private shipPosition(
-    f: Flight,
-    flyby: boolean,
-    wide: boolean,
-    aspect: number,
-    orbit: number,
-    size: number,
-    elapsed: number,
-    sweep: number,
-  ) {
-    let cx = flyby
-      ? ease(-0.38, -Math.min(0.69, 0.832 - size / aspect) - 0.78 * sweep, orbit)
-      : 0.014 * sin(f.time * 0.34) - 0.008 * f.surf
-    let cy = flyby
-      ? ease(-0.22, 0.18 + 0.24 * sweep - 0.026 * sin(0.39 * elapsed), orbit)
-      : -ease(0.45, 0.58, smooth(clamp((aspect - 0.7) / 0.3, 0, 1))) +
-        0.008 * sin(f.time * 0.95) +
-        0.159 * f.surf
-    if (!wide && !flyby && orbit > 0) {
+  private shipPosition(f: Flight, wide: boolean, aspect: number, orbit: number) {
+    let cx = 0.014 * sin(f.time * 0.34) - 0.008 * f.surf
+    let cy = -ease(0.45, 0.58, smooth(clamp((aspect - 0.7) / 0.3, 0, 1))) +
+      0.008 * sin(f.time * 0.95) + 0.159 * f.surf
+    if (!wide && orbit > 0) {
       const wideShot = clamp((aspect - 0.94) / 0.38, 0, 1)
       cx += (ease(0.32, -0.43, wideShot) + 0.13 * sin(0.112 * f.time)) * orbit
       cy += (ease(0.139, 0.273, wideShot) + 0.064 * cos(f.time * 0.162)) * orbit
     }
     // The camera trails a turn before its gimbal settles back on the hull.
-    if (!flyby) {
-      const follow = smooth(this.tracking)
-      cx = ease(cx, this.shot.x * Math.min(1, 1.45 * aspect), follow)
-      cy = ease(cy, this.shot.y, follow)
-      cx -= (0.19 * this.x) / Math.max(0.63, aspect)
-      cy += 0.19 * this.y
-    }
+    const follow = smooth(this.tracking)
+    cx = ease(cx, this.shot.x * Math.min(1, 1.45 * aspect), follow)
+    cy = ease(cy, this.shot.y, follow)
+    cx -= (0.19 * this.x) / Math.max(0.63, aspect)
+    cy += 0.19 * this.y
     // Keep a little buffeting even on the programmed pass.
     const chop = (0.22 + 0.23 * f.surge + 0.66 * f.boost) * f.surf
     cx += chop * (0.025 * sin(1.43 * f.time) + 0.008 * sin(3.57 * f.time))
@@ -98,21 +83,20 @@ export class Chase {
     return { cx, cy }
   }
 
-  private attitude(f: Flight, flyby: boolean, elapsed: number) {
+  private attitude(f: Flight) {
     const bank = f.roll * 0.64
+    const hold = smooth(this.leveling)
     const spin = this.wheelAngle + 0.24 + bank
-    return flyby
-      ? basis(-0.72 + 0.1 * sin(0.27 * elapsed), 0.275 + 0.104 * sin(0.15 * elapsed), spin)
-      : basis(
-          0.29 +
-            smooth(this.tracking) * this.shot.yaw +
-            0.64 * this.x +
-            0.13 * cos(f.time * 0.33) +
-            bank +
-            0.12 * f.surf * sin(1.7 * f.time),
-          0.34 + 0.53 * this.y + 0.06 * sin(f.time * 0.54) + 0.1 * f.surf * sin(1.26 * f.time),
-          spin,
-        )
+    return basis(
+      0.29 +
+        smooth(this.tracking) * this.shot.yaw - f.lookYaw - hold * this.yaw +
+        0.64 * this.x +
+        0.13 * cos(f.time * 0.33) +
+        bank +
+        0.12 * f.surf * sin(1.7 * f.time),
+      0.34 - f.lookPitch - hold * this.pitch + 0.53 * this.y + 0.06 * sin(f.time * 0.54) + 0.1 * f.surf * sin(1.26 * f.time),
+      spin,
+    )
   }
 
   project(
@@ -122,20 +106,19 @@ export class Chase {
     pos: Vec,
     orbit: number,
     wide: boolean,
-    elapsed: number,
   ) {
     const aspect = frame[7]
-    const flyby = f.camera === 'Flyby'
-    const sweep = 0.5 - 0.5 * cos(0.17 * elapsed)
-    const chase = standoff(f, aspect, flyby, wide, sweep, orbit, frame[11])
+    const chase = standoff(f, wide, orbit)
     const pull = Math.pow(this.shot.distance / chase, smooth(this.tracking))
-    const distance = flyby ? chase : (chase * pull) / Math.pow(Math.max(1, 0.71 / aspect), 0.48)
+    // The craft keeps falling away as the sky disappears behind us.
+    const separation = 1 + 0.74 * (f.descent?.elapsed ?? 0) ** 2
+    const distance = (chase * pull * separation) / Math.pow(Math.max(1, 0.71 / aspect), 0.48)
     const size = 1 / (distance * frame[11])
     frame[32] = 1
     frame[34] = size
-    const rotation = this.attitude(f, flyby, elapsed)
+    const rotation = this.attitude(f)
     const columns = [rotation.right, rotation.up, scaled(rotation.front, -1)]
-    const { cx, cy } = this.shipPosition(f, flyby, wide, aspect, orbit, size, elapsed, sweep)
+    const { cx, cy } = this.shipPosition(f, wide, aspect, orbit)
     const ship = this.shipBuffer
     for (let i = 0; i < 3; i++) {
       const [x, y, z] = columns[i]
@@ -169,6 +152,8 @@ export class Chase {
     const u = 0.25 * (frame[24] + frame[26] + frame[28] + frame[30])
     const v = 0.25 * (frame[25] + frame[27] + frame[29] + frame[31])
     ship.set([u, v, 1 / (frame[15] * aspect), 1 / frame[15]], 32)
+    ship[36] = frame[3]
+    ship[37] = size * frame[15]
     return ship
   }
 }

@@ -7,10 +7,19 @@ export const ease = (a: number, b: number, t: number) => a + (b - a) * t
 export const arc = (x: number) => Math.atan2(sin(x), cos(x))
 export const damp = (k: number, dt: number) => 1 - Math.exp(-k * dt)
 export const smooth = (t: number) => t * t * (3 - 2 * t)
+export const ramp = (a: number, b: number, t: number) => smooth(clamp((t - a) / (b - a), 0, 1))
 export const scaled = (a: Vec, n: number): Vec => [a[0] * n, a[1] * n, a[2] * n]
 export const dot = (a: Vec, b: Vec) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 export const sum = (a: Vec, b: Vec): Vec => [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
 export const zero = (): Vec => [0, 0, 0]
+
+// Integral of a smoothstep from zero to one over a given duration.
+// Beyond the ramp, travel continues at unit speed.
+export function integratedRamp(t: number, duration: number) {
+  if (t >= duration) return t - 0.5 * duration
+  const u = Math.max(0, t / duration)
+  return duration * u*u*u * (1 - 0.5*u)
+}
 
 export function basis(yaw: number, pitch: number, roll: number) {
   const horizontal: Vec = [cos(yaw), 0, -sin(yaw)]

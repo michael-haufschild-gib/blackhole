@@ -1,10 +1,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { Flight, type Camera, type Controls } from '../src/flight.ts'
+import { INNER_RIM, SKIM_END, SKIM_START, TOUR_LEAD_IN } from '../src/flight/tour.ts'
 import { buildShip } from '../src/ship.ts'
 
 function fly(f: Flight, seconds: number, keys: Partial<Controls> = {}, hz = 60) {
-  const c = { thrust: 0, strafe: 0, rise: 0, boost: false, yaw: 0, pitch: 0, ...keys }
+  const c = { thrust: 0, turn: 0, rise: 0, boost: false, yaw: 0, pitch: 0, ...keys }
   for (let i = 0; i < seconds * hz; i++) f.update(1 / hz, c)
 }
 const look = [1, 1, 1, 1]
@@ -19,23 +20,26 @@ test('circular orbit keeps radius and moves the plasma clock', () => {
   assert.equal(f.frame(1.77, 900, look).frame[23], 3)
 })
 
-test('surf and plasma share a slower orbital clock while thrust stays responsive', () => {
+test('the low pass and plasma share a slower orbital clock while steering stays responsive', () => {
   const f = new Flight()
-  f.select('surf')
-  fly(f, 6)
+  f.tour()
+  fly(f, TOUR_LEAD_IN + SKIM_START + 5)
   const time = f.time
   const azimuth = () => Math.atan2(f.position[0], f.position[2])
   const angle = azimuth()
-  fly(f, 1)
-  const delta = f.time - time
-  const rate = (4 * f.speed * Math.sqrt(1 - 1 / f.radius)) / f.radius
-  assert.ok(Math.abs(delta - 0.24) < 1e-5)
-  assert.ok(Math.abs(azimuth() - angle - rate * delta) < 1e-5)
+  let swept = 0
+  for (let i = 0; i < 60; i++) {
+    fly(f, 1/60)
+    swept += 4 * f.speed * Math.sqrt(1 - 1 / f.radius) * 0.24 / (60 * f.radius)
+  }
+  assert.ok(Math.abs(f.time - time - 0.24) < 1e-5)
+  assert.ok(Math.abs(azimuth() - angle - swept) < 1e-5)
   assert.equal(f.frame(1.78, 900, look).frame[23], Math.fround(f.time))
-  fly(f, 1, { boost: true })
+  fly(f, 1.5, { thrust: 1, boost: true })
+  assert.equal(f.mode, 'free')
   assert.ok(f.speed > 0.86)
   const transition = f.time
-  f.select('orbit')
+  f.select('start')
   assert.equal(f.time, transition)
   fly(f, 6)
   const settled = f.time
@@ -43,17 +47,16 @@ test('surf and plasma share a slower orbital clock while thrust stays responsive
   assert.ok(Math.abs(f.time - settled - 1) < 1e-5)
 })
 
-test('surf assist stays over the disk through banking and thrust', () => {
+test('the tour holds altitude over the inner disk while banking', () => {
   const f = new Flight()
-  f.select('surf')
-  fly(f, 4)
-  assert.ok(f.position[1] > 0.1 && f.position[1] < 0.26)
-  const before = f.radius
-  fly(f, 4, { boost: true, strafe: -1, rise: -1 })
-  assert.ok(f.radius < before && f.radius >= 4.45 - 1e-6)
-  assert.ok(f.position[1] > 0.06 && f.speed > 0.9)
-  fly(f, 7, { strafe: 1, rise: 1 })
-  assert.ok(f.radius <= 13.2 && f.position[1] > 1)
+  f.select('tour')
+  fly(f, TOUR_LEAD_IN + SKIM_START)
+  for (let i = 0; i < (SKIM_END - SKIM_START) * 60; i++) {
+    fly(f, 1/60)
+    assert.ok(f.position[1] > 0.14 && f.position[1] < 0.8)
+    assert.ok(f.radius > 4.4 && f.radius < 8.81)
+    assert.ok(f.surf > 0.999 && f.speed > 0.34 && f.speed < 0.72)
+  }
 })
 
 test('free flight approaches, stops inside the modeled range, and can retreat', () => {
@@ -92,23 +95,21 @@ function assertSmoothStep(before: ReturnType<typeof snapshot>, next: ReturnType<
 function assertModeTransitions(camera: Camera, aspect: number) {
   const f = new Flight()
   f.camera = camera
-  for (const mode of ['free', 'orbit', 'surf', 'orbit'] as const) {
+  for (const mode of ['free', 'start', 'free', 'start'] as const) {
     const before = snapshot(f, aspect)
     f.select(mode)
     assert.deepEqual(snapshot(f, aspect), before, `${camera} cut when switching to ${mode}`)
     fly(f, 1 / 60)
     assertSmoothStep(before, snapshot(f, aspect))
     // Reverse one transition before it settles.
-    fly(f, mode === 'orbit' ? 0.35 : 3)
-    if (mode === 'free' && (camera === 'Chase' || camera === 'Pilot')) {
-      assert.ok(Math.abs(snapshot(f, aspect).frame[11] - 0.359 * Math.max(1, 0.68 / aspect)) < 1e-5)
-    }
+    fly(f, mode === 'start' ? 0.35 : 3)
+    if (mode === 'free') assert.equal(snapshot(f, aspect).frame[11], before.frame[11])
   }
 }
 
 test('mode changes preserve the shot and ease camera and ship offsets together', () => {
   for (const aspect of [1.77, 0.46]) {
-    for (const camera of ['Chase', 'Pilot', 'Wide', 'Flyby'] as const) {
+    for (const camera of ['Chase', 'Pilot', 'Wide'] as const) {
       assertModeTransitions(camera, aspect)
     }
   }
@@ -117,14 +118,14 @@ test('mode changes preserve the shot and ease camera and ship offsets together',
 function closeOrbit(camera: Camera) {
   const f = new Flight()
   f.camera = camera
-  for (let i = 0; i < 5; i++) f.zoom(-0.6)
+  for (let i = 0; i < 6; i++) f.zoom(-0.6)
   fly(f, 4)
   return f
 }
 
 test('entering free flight takes over the actual sightline even at minimum orbit', () => {
   for (const aspect of [0.46, 0.92, 1.78, 2.17]) {
-    for (const camera of ['Chase', 'Pilot', 'Wide', 'Flyby'] as const) {
+    for (const camera of ['Chase', 'Pilot', 'Wide'] as const) {
       const f = closeOrbit(camera)
       const { frame: entry } = snapshot(f, aspect)
       f.select('free')
@@ -164,10 +165,10 @@ function assertOrthonormal(frame: Float32Array) {
 
 test('cameras stay orthonormal after long flights and steep changes', () => {
   const f = new Flight()
-  for (const mode of ['free', 'orbit', 'surf'] as const) {
+  for (const mode of ['free', 'start', 'tour'] as const) {
     f.select(mode)
-    fly(f, 20, { pitch: 1, yaw: -1, strafe: 0.6, thrust: 1, boost: true }, 24)
-    for (const camera of ['Flyby', 'Chase', 'Pilot', 'Wide'] as const) {
+    fly(f, 20, { pitch: 1, yaw: -1, turn: 0.6, thrust: 1, boost: true }, 24)
+    for (const camera of ['Chase', 'Pilot', 'Wide'] as const) {
       f.camera = camera
       const { frame, ship } = f.frame(0.46, 844, look)
       assertOrthonormal(frame)
@@ -179,7 +180,7 @@ test('cameras stay orthonormal after long flights and steep changes', () => {
 
 test('mouse orbit keeps the shadow fixed without roll, lens drift or catch-up', () => {
   for (const aspect of [2.3, 1.6, 0.46]) {
-    for (const camera of ['Chase', 'Pilot', 'Wide', 'Flyby'] as const) {
+    for (const camera of ['Chase', 'Pilot', 'Wide'] as const) {
       const f = new Flight()
       f.camera = camera
       // Project the direction to the origin into the camera. These three
@@ -226,23 +227,24 @@ test('maximum zoom keeps the shadow centered through angle changes on either dis
       assert.ok(Math.abs(x) < 0.025 && Math.abs(y) < 0.05, `offset at ${angle} rad was ${x}, ${y}`)
     }
   }
-  f.distant(0.463)
+  f.drag(0, 0.463)
   fly(f, 3)
-  assert.equal(f.radius, 72)
+  assert.ok(Math.abs(f.radius - 72) < 1e-6)
   assert.ok(Math.abs(f.position[1] / f.radius - Math.sin(0.463)) < 1e-6)
 })
 
-test('surf descent enlarges the critical curve throughout the approach', () => {
+test('the tour enlarges the critical curve throughout the first disk approach', () => {
   for (const aspect of [1.78, 0.46]) {
     const f = new Flight()
     const relativeSize = () => {
       const b = (1.5 * Math.sqrt(3) * Math.sqrt(1 - 1 / f.radius)) / f.radius
       return Math.tan(Math.asin(b)) / f.frame(aspect, 900, look).frame[11]
     }
+    f.tour()
+    fly(f, TOUR_LEAD_IN)
     const orbit = relativeSize()
-    f.select('surf')
     let last = orbit
-    for (let i = 0; i < 40; i++) {
+    for (let i = 0; i < 10 * SKIM_START; i++) {
       fly(f, 0.1)
       const current = relativeSize()
       assert.ok(current > last - 0.01, 'shadow shrank during approach')
@@ -272,17 +274,14 @@ function limbAtShip(frame: Float32Array, ship: Float32Array) {
   return 0.5 + x / (2 * frame[11] * frame[7])
 }
 
-test('surf holds the projected limb just to the right of the ship on both screens', (t) => {
+test('the tour holds the projected limb just to the right of the ship on both screens', (t) => {
   for (const aspect of [1.78, 0.46]) {
     const f = new Flight()
-    f.select('surf')
-    for (const radius of [8.8, 4.45]) {
-      if (radius === 4.45) {
-        f.zoom(-0.6)
-        f.zoom(-0.6)
-      }
-      fly(f, 4)
-      assert.ok(Math.abs(f.radius - radius) < 1e-5)
+    f.tour()
+    fly(f, TOUR_LEAD_IN)
+    for (const [radius, seconds] of [[8.8, SKIM_START], [4.85, INNER_RIM - SKIM_START]]) {
+      fly(f, seconds)
+      assert.ok(Math.abs(f.radius - radius) < 0.05)
       const { frame, ship } = f.frame(aspect, 900, look)
       assert.ok(ship)
       const center = 0.5 + (0.5 * ship[12]) / ship[15]
@@ -318,13 +317,13 @@ function hullExtent(vertices: Float32Array, ship: Float32Array, aspect: number) 
   return 0.5 * Math.max((right - left) * aspect, top - bottom)
 }
 
-test('all pods stay in frame during the opening of the pullback and flyby', () => {
+test('all pods stay in frame from launch through the opening pullback', () => {
   const { vertices } = buildShip()
   for (const aspect of [0.38, 390 / 844, 0.75, 1, 1.6, 2.17]) {
-    for (const view of ['tour', 'flyby']) {
+    for (const view of ['tour', 'start']) {
       const f = new Flight()
       f.preset(view, aspect)
-      for (let i = 0; i <= 20; i++) {
+      for (let i = 0; i <= 4 * (TOUR_LEAD_IN + 5); i++) {
         const { ship } = f.frame(aspect, 900, look)
         assert.ok(ship)
         hullExtent(vertices, ship, aspect)
@@ -345,9 +344,10 @@ test('chase ship stays small and readable in orbit and close to the disk', () =>
       assert.ok(Math.abs(size / frame[34] - 1) < 0.12, 'projected hull and drive glare scales disagree')
       return size
     }
+    f.tour()
+    fly(f, TOUR_LEAD_IN + SKIM_START - 4)
     const orbit = projected()
-    f.select('surf')
-    fly(f, 4)
+    fly(f, 5)
     const surf = projected()
     assert.ok(orbit > 0.013 && orbit < 0.038, `orbit hull fills ${orbit} frame heights`)
     assert.ok(surf > 0.011 && surf < 0.021 && surf < orbit, `surf hull fills ${surf} frame heights`)
@@ -368,7 +368,7 @@ function assertDiskLighting(frame: Float32Array, ship: Float32Array) {
 }
 
 test('disk lighting follows world up across banks, spins and both sides of the disk', () => {
-  for (const camera of ['Chase', 'Wide', 'Flyby'] as const) {
+  for (const camera of ['Chase', 'Wide'] as const) {
     const f = new Flight()
     f.camera = camera
     for (const rise of [1, -1]) {
@@ -378,8 +378,8 @@ test('disk lighting follows world up across banks, spins and both sides of the d
       assert.ok(rise * frame[1] > 0)
       assertDiskLighting(frame, ship)
     }
-    f.select('surf')
-    fly(f, 4, { strafe: -1 })
+    f.tour()
+    fly(f, TOUR_LEAD_IN + INNER_RIM)
     const { frame, ship } = f.frame(0.46, 844, look)
     assert.ok(ship)
     assertDiskLighting(frame, ship)

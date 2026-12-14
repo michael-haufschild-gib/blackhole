@@ -1,72 +1,134 @@
-import { clamp, ease, ORBIT_R, smooth } from './geometry.ts'
+import { clamp, ease, integratedRamp, ramp, smooth } from './geometry.ts'
+import { LIMIT } from './free.ts'
+import { track } from './track.ts'
 
-export const TOUR_DURATION = 144
+export const TOUR_LEAD_IN = 22
+export const TOUR_DURATION = 118
+export const ENCOUNTER = 60
+export const HORIZON = TOUR_LEAD_IN + ENCOUNTER + TOUR_DURATION
+export const SKIM_START = 15
+export const SKIM_END = 54
+export const INNER_RIM = 42
+export const START_RADIUS = 48
+export const START_INCLINE = 0.047
 
-// Cubic Hermite tracks with a shared velocity at each waypoint. The
-// harmonic mean keeps the camera moving through a waypoint, but stops it
-// at a reversal so e.g. the descent cannot overshoot into the midplane.
-function track(...points: [seconds: number, value: number][]) {
-  const slope = (i: number) => (points[i + 1][1] - points[i][1]) / (points[i + 1][0] - points[i][0])
-  const tangents = points.map((_, i) => {
-    if (!i || i === points.length - 1) return 0
-    const a = slope(i - 1), b = slope(i)
-    return a * b > 0 ? (2 * a * b) / (a + b) : 0
-  })
-  return (t: number) => {
-    let i = 0
-    while (i < points.length - 2 && t > points[i + 1][0]) i++
-    const [start, a] = points[i]
-    const [end, b] = points[i + 1]
-    const span = end - start
-    const u = clamp((t - start) / span, 0, 1)
-    const v = 1 - u
-    return ease(a, b, u * u * (1 + 2 * v)) + span * u * v * (v * tangents[i] - u * tangents[i + 1])
+// Easing the speed at both ends keeps the encounter exactly eighteen bars long.
+function watch(seconds: number) {
+  const rise = 1.5, release = 9, rate = 0.94
+  const end = ENCOUNTER / rate + 0.5 * (rise + release)
+  if (seconds >= end) return ENCOUNTER
+  return rate * (integratedRamp(seconds, rise) - integratedRamp(seconds - end + release, release))
+}
+
+export class Director {
+  elapsed = 0
+  position = -TOUR_LEAD_IN
+  private start = Infinity
+
+  get opening() { return this.elapsed < 2.5 }
+
+  // Both routes share a pickup bar. Skip the optional eighteen
+  // bars only when the opening ends without an admitted star.
+  get score() {
+    const cue = this.opening || this.start < Infinity ? this.elapsed : this.elapsed + ENCOUNTER
+    return { elapsed: this.elapsed, cue }
+  }
+
+  // Begin the change of focal length while the camera is still
+  // facing the whole disk. A late switch rushes the hull close-up,
+  // especially in portrait or with the wider lens.
+  get framing() { return 1 - ramp(-14, 1, this.position) }
+
+  // Both tracks approach the same close-up. Use the lens of the shot
+  // we are joining, including when the vessel takes the direct route.
+  lensRadius(r: number) { return this.position < 0 ? alongside(this.position) : r }
+
+  // Leave room across the disk for the outer arm and above it for
+  // the magnified rear image. Ease the margin away as we meet the
+  // hull. Round the join over 1.6 Rs to keep zoom speed continuous.
+  survey(aperture: number, r: number, aspect: number, wide: boolean) {
+    const extent = Math.max(3.74 + 0.247*r, aspect*(2.34 + 0.137*r)) * (wide ? 1.12 : 1)
+    const delta = extent - r*aspect*aperture
+    const pad = Math.max(0, delta) + 0.4 * Math.max(0, 1 - Math.abs(delta)/1.6) ** 2
+    const reveal = 0.021 * ramp(47.2, 43.5, r) * ramp(28, 41, r)
+    return aperture * (1 + reveal) + this.framing * ramp(44, 26, r) * pad / (r*aspect)
+  }
+
+  advance(dt: number, age: number) {
+    // The first update can still carry the previous flight's star.
+    if (this.elapsed > 0 && this.opening && Number.isFinite(age)) this.start = Math.min(this.start, this.elapsed)
+    this.elapsed += dt
+    const spent = watch(this.elapsed - this.start)
+    // Snap the endpoint within a nanosecond. Thousands of 1/30 s
+    // steps can otherwise leave the last pose one display frame late.
+    const t = this.elapsed - spent - TOUR_LEAD_IN
+    this.position = t >= TOUR_DURATION - 1e-9 ? TOUR_DURATION : t
+    return tourPath(this.position, spent)
   }
 }
 
-// The camera climbs above the disk, runs alongside the gas, turns back
-// toward the inner rim, then crosses below the disk beyond the dense gas.
-// Distance is measured in Schwarzschild radii. Angles are in radians.
+// The direct path and the path alongside the star share position,
+// velocity and acceleration by the time the camera meets the ship.
+const surface = 10.65
 const radius = track(
-  [2, ORBIT_R], [15, 32], [24, 20], [30, 12.2], [39, 8.6], [51, 7.45],
-  [60, 9.1], [76, 4.85], [84, 5.6], [100, 11.4], [118, 26], [139, ORBIT_R],
+  [-25, 50.92], [-TOUR_LEAD_IN, START_RADIUS], [-16, 40.5], [-10, 27.5], [-6, 17.4],
+  [-3.6, 12.7], [-1.6, 10.84], [0, surface], [5, 10.1], [10, 9.39], [SKIM_START, 8.8],
+  [23, 7.93], [33, 6.16], [INNER_RIM, 4.85], [SKIM_END, 4.45],
+  [68, 4.04], [82, 3.66], [98, 3.21], [108, 2.91], [113, 2.68], [115.5, 2.506], [TOUR_DURATION, LIMIT],
 )
-const elevation = track([3, 0], [15, 0.54], [24, 0.16], [31, 0], [108, 0], [121, -0.48], [140, 0])
+const alongside = track(
+  [-TOUR_LEAD_IN, 11.55], [-16, 11.21], [-10, 11.03], [-4, 10.92],
+  [-1.6, 10.84], [0, surface], [5, 10.1],
+)
+const approach = track(
+  [-3, -0.07], [0, 0], [4, 0.098], [8, 0.205], [13, 0.405], [17, 0.603], [21, 0.682],
+  [30, 0.756], [41, 0.875], [50, 0.955], [59, 1],
+)
+const elevation = track(
+  [-TOUR_LEAD_IN, 0.147], [-14, 0.189], [-8, 0.207], [-5, 0.19], [0, 0.115], [5, 0.042],
+  [SKIM_END, 0.043], [73, 0.137], [98, 0.173], [TOUR_DURATION, 0.231],
+)
 const height = track(
-  [24, 0.62], [33, 0.36], [41, 0.213], [53, 0.78], [62, 0.224], [68, 0.32],
-  [75, 0.164], [83, 0.71], [91, 0.28], [100, 0.42], [108, 0.77],
+  [-1, 1.43], [3.2, 0.48], [7, 0.262], [15, 0.192], [26, 0.46], [36, 0.152],
+  [46, 0.169], [SKIM_END, 0.26], [72, 0.55],
 )
 const pan = track(
-  [35, 0], [41, -0.057], [54, -1.15], [60, -0.96], [71, 0], [76, -0.07],
-  [88, 0.632], [93, 0.535], [105, 0],
+  [4, 0], [15, -0.042], [27, -0.063], [42, -0.062], [54, -0.055], [69, 0],
 )
 const lift = track(
-  [36, 0], [43, 0.023], [54, 0.061], [61, 0.012], [70, -0.023], [77, -0.042],
-  [83, 0.076], [92, 0.018], [103, 0],
+  [4, -0.043], [16, -0.017], [26, -0.026], [42, -0.146], [56, -0.161], [69, 0],
 )
 const bank = track(
-  [2, -0.19], [17, 0.095], [30, -0.265], [40, -0.14], [52, 0.125], [64, -0.206],
-  [74, -0.39], [88, 0.31], [104, -0.058], [117, -0.31], [129, 0.04], [140, -0.19],
+  [-5.5, 0], [1, -0.136], [8, -0.12], [17, -0.18], [29, -0.28], [42, -0.391], [55, -0.187],
+  [70, -0.148], [91, -0.425], [103, -0.31], [TOUR_DURATION, 0],
 )
-// Speed relative to the local rest frame, in units of c. Let the ship
-// build speed into the closest pass and coast out on the opposite side.
+const dip = track([67, 0], [88, 0.082], [108, 0.182], [113, 0.24], [TOUR_DURATION, 0])
 const speed = track(
-  [22, 0.48], [31, 0.35], [44, 0.57], [55, 0.39], [64, 0.54],
-  [76, 0.71], [89, 0.51], [98, 0.39], [108, 0.48],
+  [0, 0.28], [8, 0.39], [19, 0.51], [42, 0.69], [SKIM_END, 0.68], [78, 0.64],
 )
 
-// Run the mount, clock, orbital speed and look direction through the same
-// two long transitions. The mode label can switch without changing a ray.
-export function tourPath(t: number, inclination: number) {
-  const orbit = 1 - clamp((t - 22) / 16, 0, 1) + clamp((t - 92) / 16, 0, 1)
-  const r = radius(t)
-  const above = inclination + elevation(t)
-  const follow = clamp((t - 25) / 6, 0, 1) - clamp((t - 101) / 7, 0, 1)
+export function tourPath(t: number, encounter = 0) {
+  const progress = approach(encounter)
+  const r = t < 0 ? ease(radius(t), alongside(t), progress) : radius(t)
+  // Let the shearing surface crest the bright inner disk on its first
+  // approach, then climb above the crest to see the gas land.
+  const sightline = -0.024 * progress * (1 - ramp(22, 58, encounter)) * (1 - ramp(-14, -4, t))
+  const follow = ramp(-1.7, 4.8, t) - ramp(56, 77, t)
+  const skim = clamp((t + 5) / (SKIM_START + 5), 0, 1)
+  const arc = clamp((t - SKIM_END) / 29, 0, 1)
+  const plunge = ramp(SKIM_END, 113, t)
   return {
-    orbit,
+    orbit: 1 - skim + arc,
+    rate: 1 - 0.76 * smooth(skim) - 0.042 * plunge,
+    overview: 1 - ramp(-8, 1, t),
+    capture: smooth(arc) * bearing(t),
+    dip: dip(t),
+    align: clamp((t - 51) / 31, 0, 1),
+    plunge,
     radius: r,
-    elevation: ease(above, Math.atan2(height(t), r), smooth(follow)),
+    elevation: ease(elevation(t) + sightline, Math.atan2(height(t), r), follow),
     speed: speed(t),
+    sweep: 0.185 * ramp(19, 46, r),
     offset: pan(t),
     aim: lift(t),
     bank: bank(t),
@@ -74,34 +136,53 @@ export function tourPath(t: number, inclination: number) {
   }
 }
 
-// Local chase camera. Travel in log distance so a close pass reveals the
-// rotating pods at a steady apparent rate. A change of course leads the
-// flight path, rather than snapping the ship to the next tracking point.
-function dolly(...keys: [seconds: number, hullRadii: number][]) {
-  const range = track(...keys.map(([t, distance]) => [t, Math.log(distance)] as [number, number]))
-  return (t: number) => Math.exp(range(t))
+// Cross the rotating shadow to the east of the inward radial. At
+// the last orbital radius this keeps the optical axis well inside
+// the contour for the full range of spins, including the polar view.
+export const SHADOW_BEARING = -0.29
+const bearing = track(
+  [SKIM_END, -0.62], [75, -0.396], [94, -0.42], [110, -0.36], [TOUR_DURATION, SHADOW_BEARING],
+)
+const aperture = track(
+  [66, 0.818], [76, 0.837], [91, 0.92], [104, 1.005],
+  [109, 0.995], [113, 0.872], [116, 0.699], [TOUR_DURATION, 0.617],
+)
+
+// Work in diagonal field of view. A contained horizontal frame isn't
+// sufficient in portrait, where light can escape at the very top.
+export function spiralLens(t: number, aspect: number, wide: boolean) {
+  const width = wide ? 1.142 - 0.102 * ramp(90, TOUR_DURATION, t) : 1
+  // An ultrawide diagonal runs close to the equator. Keep both
+  // edges inside the dimmest part of the rotating shadow on entry.
+  const diagonal = Math.hypot(1, aspect)
+  const span = Math.max(diagonal, 1.13 * aspect)
+  return aperture(t) * width / ease(diagonal, span, ramp(91, 114, t))
 }
 
-const distance = dolly(
-  [0, 15], [7, 152], [13, 334], [24, 161], [36, 230], [45, 167],
-  [57, 29], [61, 33], [72, 220], [79, 153], [89, 67], [104, 217],
-  [117, 306], [129, 23], [141, 196],
+// Travel in log distance so the rotating pods move through the shot
+// at a steady apparent rate even when the camera comes in very close.
+function dolly(...keys: [number, number][]) {
+  const log = track(...keys.map(([t, d]) => [t, Math.log(d)] as [number, number]))
+  return (t: number) => Math.exp(log(t))
+}
+
+const range = dolly(
+  [-TOUR_LEAD_IN, 286], [-16, 232], [-10, 100], [-5, 35], [0, 16.0], [5.5, 40], [11, 151],
+  [16, 238], [27, 190], [42, 156], [58, 106], [79, 55], [92, 38], [104, 21], [111, 28], [115, 49], [TOUR_DURATION, 79],
 )
 const across = track(
-  [0, -0.53], [9, -0.24], [19, 0.34], [29, 0.17], [41, -0.14], [53, 0.36],
-  [57, 0.26], [67, -0.32], [75, -0.12], [86, 0.34], [98, -0.19],
-  [108, -0.39], [121, 0.36], [129, 0.06], [140, -0.44],
+  [-TOUR_LEAD_IN, -0.58], [-12, -0.53], [0, -0.46], [7, -0.265], [15, -0.14],
+  [26, -0.09], [42, -0.12], [54, -0.07], [79, 0.13], [100, 0.03], [TOUR_DURATION, 0],
 )
 const vertical = track(
-  [0, 0.23], [11, -0.255], [19, -0.075], [31, -0.36], [41, -0.28],
-  [50, 0.05], [56, 0.23], [66, -0.23], [76, -0.36], [84, 0.11],
-  [93, -0.22], [104, -0.34], [116, 0.13], [128, -0.17], [139, -0.31],
+  [-TOUR_LEAD_IN, -0.49], [-13, -0.36], [0, 0.17], [9, -0.19], [15, -0.31],
+  [42, -0.36], [58, -0.265], [89, -0.389], [TOUR_DURATION, 0],
 )
 const heading = track(
-  [0, -0.96], [9, 0.17], [22, -0.25], [36, 0.16], [52, 0.48], [58, -0.89],
-  [69, -0.29], [82, 0.45], [95, -0.5], [112, 0.03], [126, 0.62], [132, -0.88], [141, 0],
+  [-TOUR_LEAD_IN, -0.07], [-14, -0.17], [0, -0.91], [11, 0.17], [25, 0.09],
+  [42, -0.29], [72, -0.49], [100, 0.14], [TOUR_DURATION, -0.21],
 )
 
 export function tourFraming(t: number) {
-  return { x: across(t), y: vertical(t), distance: distance(t), yaw: heading(t) }
+  return { x: across(t), y: vertical(t), distance: range(t), yaw: heading(t) }
 }
