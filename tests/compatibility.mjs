@@ -4,25 +4,11 @@ import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { chromium, webkit } from 'playwright-core'
 import { preview } from 'vite'
+import { restrictGL } from './flight/rgba8.mjs'
+import { frameStats } from './performance/start.mjs'
 
 const portrait = { width: 390, height: 844 }
 const landscape = { width: 844, height: 390 }
-
-// Emulate a phone that supports WebGL 2 but has no float render targets.
-// Texture sampling and all rendering still run through the real GL driver.
-function restrictGL() {
-  Object.defineProperty(navigator, 'gpu', { value: undefined })
-  const proto = WebGL2RenderingContext.prototype
-  const getExtension = proto.getExtension
-  window.blockedExtensions = []
-  proto.getExtension = function (name) {
-    if (/^EXT_color_buffer_(half_)?float$/i.test(name)) {
-      window.blockedExtensions.push(name)
-      return null
-    }
-    return getExtension.call(this, name)
-  }
-}
 
 // The failure has to occur after compiling real pipelines but before claiming
 // the canvas. Reporting a missing adapter would skip that entire path.
@@ -37,16 +23,36 @@ function rejectValidation() {
   }
 }
 
+function rejectConfigure() {
+  GPUCanvasContext.prototype.configure = function () {
+    window.claimed = this.canvas.id
+    throw new Error('Compatibility test: canvas configuration failed')
+  }
+}
+
 async function open(page, scenario, errors) {
+  let moduleFailed = false
+  if (scenario.rejectImport) {
+    await page.route('**/assets/gpu-*.js', route => {
+      moduleFailed = true
+      return route.fulfill({ contentType: 'text/javascript', body: 'throw Error("GPU module unavailable")' })
+    }, { times: 1 })
+  }
   if (scenario.init) await page.addInitScript(scenario.init)
   await page.goto(scenario.url)
   await page.waitForFunction(() => document.documentElement.dataset.renderer || document.querySelector('#boot.error'))
   assert.deepEqual(errors, [], `${scenario.name} startup`)
+  if (scenario.rejectImport) assert.ok(moduleFailed, 'WebGPU module should be requested first')
+  if (scenario.init === rejectConfigure) assert.equal(await page.evaluate(() => window.claimed), 'space')
   const renderer = await page.locator('html').getAttribute('data-renderer')
   if (scenario.automatic) assert.ok(['WebGL 2', 'WebGPU'].includes(renderer))
   else assert.equal(renderer, 'WebGL 2')
   await page.locator('#boot').waitFor({ state: 'detached' })
   await page.evaluate(() => document.fonts.ready)
+  await page.locator('#start').tap()
+  await page.getByRole('button', { name: 'Mute sound' }).waitFor()
+  assert.equal(await page.locator('.modes [aria-pressed=true]').textContent(), 'Tour')
+  assert.equal(await page.locator('#camera').getAttribute('aria-label'), 'Chase')
   const solver = await page.evaluate(() => performance.getEntriesByType('resource')
     .find(entry => /\/kerr-[^/]+\.js$/i.test(new URL(entry.name).pathname))?.name)
   assert.equal(solver, undefined, 'Touch-first browsers should not download the optional tracer')
@@ -66,31 +72,10 @@ async function open(page, scenario, errors) {
   return renderer
 }
 
-// Non-preserved WebGL drawing buffers may read as black after presentation.
-// Sample the actual composited screenshot with overlays fully hidden.
-async function measureImage(source) {
-  const image = new Image()
-  image.src = source
-  await image.decode()
-  const sample = document.createElement('canvas')
-  sample.width = sample.height = 100
-  const ctx = sample.getContext('2d')
-  ctx.drawImage(image, 0, 0, 100, 100)
-  const { data } = ctx.getImageData(0, 0, 100, 100)
-  let shadows = 0, highlights = 0
-  for (let i = 0; i < data.length; i += 4) {
-    const value = (data[i] + 2 * data[i + 1] + data[i + 2]) / 4
-    if (value < 80) shadows++
-    if (value > 150) highlights++
-  }
-  return { shadows, highlights }
-}
-
 async function checkFrame(page, size) {
   await page.locator('#hide').tap()
   await page.waitForFunction(() => getComputedStyle(document.querySelector('#hud')).opacity === '0')
-  const png = await page.screenshot({ scale: 'css' })
-  const stats = await page.evaluate(measureImage, 'data:image/png;base64,' + png.toString('base64'))
+  const stats = await page.evaluate(frameStats)
   assert.ok(stats.shadows > 100 && stats.highlights > 100, `Blank or flat scene: ${JSON.stringify(stats)}`)
   await page.touchscreen.tap(size.width / 2, size.height / 2)
   await page.waitForFunction(() => getComputedStyle(document.querySelector('#hud')).opacity === '1')
@@ -128,8 +113,8 @@ function observeTouches() {
   })
 }
 
-async function testPad(page, mode) {
-  const button = page.locator(`button[data-mode="${mode}"]`)
+async function testPad(page) {
+  const button = page.locator('button[data-mode="free"]')
   await button.tap()
   assert.equal(await button.getAttribute('aria-pressed'), 'true')
   assert.deepEqual(await page.evaluate(unreadableButtons), [])
@@ -139,7 +124,8 @@ async function testPad(page, mode) {
   assert.deepEqual(await page.evaluate(() => window.pressed), ['stick', 'ascend', 'descend', 'boost'])
   assert.equal(await page.locator('#flight-pad button.active').count(), 0)
   assert.equal(await page.locator('#stick i').evaluate((knob) => knob.style.transform), '')
-  await page.locator('button[data-mode="orbit"]').tap()
+  await page.locator('button[data-mode="start"]').tap()
+  assert.ok(await page.locator('#stick').isHidden())
 }
 
 async function testSettings(page, renderer) {
@@ -157,13 +143,16 @@ async function testSettings(page, renderer) {
   await page.locator('#pause').tap()
   await page.locator('#camera').tap()
   await page.locator('button[data-camera="Wide"]').tap()
-  assert.equal(await page.locator('#camera').getAttribute('aria-label'), 'Wide cam')
+  assert.equal(await page.locator('#camera').getAttribute('aria-label'), 'Wide')
+  await page.locator('button[data-mode="tour"]').tap()
+  assert.equal(await page.locator('#camera').getAttribute('aria-label'), 'Wide')
+  assert.ok(await page.locator('#stick').isHidden())
 }
 
 async function exercise(page, renderer) {
   const frames = []
   await page.evaluate(observeTouches)
-  for (const [size, mode] of [[portrait, 'free'], [landscape, 'surf']]) {
+  for (const size of [portrait, landscape]) {
     await page.setViewportSize(size)
     await page.waitForFunction(({ width, height }) => {
       const canvas = document.querySelector('#space')
@@ -173,7 +162,7 @@ async function exercise(page, renderer) {
     const pixels = await page.locator('#space').evaluate(canvas => canvas.width * canvas.height)
     assert.ok(pixels <= 810_000, `Touch Auto pixel budget exceeded at ${size.width}×${size.height}: ${pixels}`)
     frames.push(await checkFrame(page, size))
-    await testPad(page, mode)
+    await testPad(page)
   }
   await testSettings(page, renderer)
   if (renderer === 'WebGL 2') {
@@ -219,6 +208,8 @@ async function run(baseURL) {
   try {
     await testScenario(chrome, baseURL, { name: 'Chromium RGBA8', url: '/', init: restrictGL })
     await testScenario(chrome, baseURL, { name: 'Chromium validation fallback', url: '/', init: rejectValidation })
+    await testScenario(chrome, baseURL, { name: 'Chromium import fallback', url: '/', rejectImport: true })
+    await testScenario(chrome, baseURL, { name: 'Chromium canvas fallback', url: '/', init: rejectConfigure })
   } finally {
     await chrome.close()
   }

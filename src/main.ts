@@ -1,4 +1,7 @@
 import { Flight } from './flight.ts'
+import { Effect } from './render/effect.ts'
+import { Tides } from './render/tides.ts'
+import { CROSSING, FLIGHT_STEP, FULL_SHADOW } from './flight/descent.ts'
 import { Soundscape } from './sound.ts'
 import { AutoScale, dimensions } from './render/resolution.ts'
 import { FramePacer } from './render/pacing.ts'
@@ -7,7 +10,7 @@ import { input } from './input.ts'
 import { Hud } from './hud.ts'
 import './runtime.css'
 
-const canvas = document.querySelector<HTMLCanvasElement>('#space')!
+let canvas = document.querySelector<HTMLCanvasElement>('#space')!
 const boot = document.createElement('div')
 boot.id = 'boot'
 boot.setAttribute('role', 'status')
@@ -19,6 +22,7 @@ function fail(error: unknown) {
   console.error(error)
   stopped = true
   sound.setPaused(true)
+  document.querySelector<HTMLDialogElement>('dialog:modal')?.close()
   boot.className = 'error'
   boot.textContent =
     'Graphics unavailable. Enable hardware acceleration and use a browser with WebGPU or WebGL 2.'
@@ -30,21 +34,21 @@ function fail(error: unknown) {
 }
 
 const flight = new Flight()
-const sound = new Soundscape()
-const hud = new Hud(
-  flight,
-  (paused) => sound.setPaused(paused || document.hidden),
-  (enabled) => sound.setEnabled(enabled),
-  () => flight.reset(),
-)
-const controls = input(canvas, hud, flight)
+const sound = new Soundscape(() => hud.soundUnavailable())
+function pause(paused: boolean) {
+  sound.setPaused(paused || document.hidden)
+}
+
+const hud = new Hud(flight, pause, enabled => sound.setEnabled(enabled), () => flight.reset())
 const params = new URLSearchParams(location.search)
-const lowMotion = matchMedia('(prefers-reduced-motion: reduce)').matches
 
 const compact = compactDevice()
 async function renderer() {
   const useGPU = !params.has('gl') && navigator.gpu
-  const backend = useGPU ? import('./gpu.ts') : import('./gl.ts')
+  const backend = useGPU ? import('./gpu.ts').catch(error => {
+    console.warn('WebGPU module unavailable', error)
+    return import('./gl.ts')
+  }) : import('./gl.ts')
   const [assets, module] = await Promise.all([loadAssets(compact), backend])
   try {
     if ('createGPU' in module) {
@@ -52,6 +56,11 @@ async function renderer() {
         return await module.createGPU(canvas, assets, () => fail(new Error('WebGPU device lost')))
       } catch (e) {
         console.warn('WebGPU initialization failed', e)
+        // A failed configure() still locks this surface to WebGPU.
+        // Replace it before binding controls and the resize observer.
+        const replacement = canvas.cloneNode(false) as HTMLCanvasElement
+        canvas.replaceWith(replacement)
+        canvas = replacement
       }
     }
     const { createGL } = 'createGL' in module ? module : await import('./gl.ts')
@@ -66,21 +75,63 @@ async function renderer() {
 function run(engine: Renderer) {
   document.documentElement.dataset.renderer = engine.name
   const view = params.get('view') || 'tour'
-  flight.preset(view, canvas.clientWidth / Math.max(1, canvas.clientHeight))
+  if (!flight.preset(view, canvas.clientWidth / canvas.clientHeight)) flight.tour()
   if (params.get('hud') === '0') hud.setHidden(true)
-  if (lowMotion && !hud.hidden) hud.togglePause()
+  let controls: ReturnType<typeof input>
   let previous = 0,
     start = 0,
     count = 0,
     fps = 0
   const adaptive = new AutoScale(compact, engine.canTrace)
+  const tides = new Tides(compact, view === 'star')
+  // A request can outlive its flight while the optional shaders load.
+  flight.onReset = () => tides.reset()
   const pacing = new FramePacer()
+  function resetMeter() {
+    start = count = 0
+    pacing.reset()
+  }
+  const star = new Effect(async () => {
+    await engine.prepare('star')
+    // Measure the full stellar workload before the first light.
+    tides.prepare()
+    resetMeter()
+  }, error => {
+    console.warn('Star unavailable', error)
+    if (!flight.descent) hud.notice('Star unavailable. Press ★ to retry.')
+  })
+  let requestedBy: Flight['descent']
+  let permitLink: (() => void) | undefined
+  const passage = new Effect(() => {
+    requestedBy = flight.descent
+    // A late success can complete a pending resize even while paused.
+    // Handle failures on a visible frame, never in a hidden tab.
+    const shadow = new Promise<void>(resolve => { permitLink = resolve })
+    return engine.prepare('descent', shadow).finally(wake)
+  }, error => console.warn('Descent unavailable', error))
+  const interior = new AutoScale(compact)
+  let inside = false
+  let waitingSince: number | undefined
+  if (!compact) hud.enableStar(() => {
+    if (hud.quality === 'Performance') return 'Star disabled in Performance mode'
+    if (flight.touring && !flight.opening && !tides.ready) return 'Star unavailable until frame rate recovers'
+    const retry = star.retry()
+    // On Tour the camera and score need the full encounter again.
+    // Retiring just the star would send the director straight to the disk.
+    if (flight.touring) hud.setMode('tour')
+    else tides.respawn()
+    if (hud.paused) return 'Star queued for resume'
+    if (!tides.ready && flight.time > 2) return 'Star queued until frame rate recovers'
+    if (retry) return 'Loading star…'
+  })
   let traceWeight = 0
   let dirty = true,
     first = true
   let currentScale = ''
+  let paused = hud.paused
   const observe = new ResizeObserver(() => {
     dirty = true
+    if (!controls && !stopped) preview()
   })
   observe.observe(canvas)
   const wake = () => {
@@ -90,8 +141,9 @@ function run(engine: Renderer) {
   window.addEventListener('click', wake)
   window.addEventListener('keydown', wake)
   document.addEventListener('visibilitychange', () => {
-    previous = start = count = 0
-    sound.setPaused(document.hidden || hud.paused)
+    previous = 0
+    resetMeter()
+    pause(hud.paused)
     dirty = true
   })
 
@@ -103,7 +155,7 @@ function run(engine: Renderer) {
       dpr,
       hud.quality,
       compact,
-      adaptive.level,
+      inside ? interior.level : adaptive.level,
     )
     if (
       first ||
@@ -118,14 +170,91 @@ function run(engine: Renderer) {
     currentScale = hud.quality + ':' + dpr
   }
   function meter(now: number) {
-    if (!start) start = now
+    if (!start) {
+      start = now
+      count = 0
+    }
     if (now - start < 500) return
     fps = Math.round((count * 1000) / (now - start))
     const target = pacing.target(now - start)
-    if (!hud.paused && hud.quality === 'Auto' && adaptive.observe(fps, target, pacing.headroom)) dirty = true
+    if (!hud.paused && !flight.descent) adapt(target)
+    if (!hud.paused && inside && hud.quality === 'Auto' && interior.observe(fps, target)) dirty = true
     count = 0
     start = now
     hud.update(engine.name, hud.paused ? 0 : fps, traceWeight > 0)
+  }
+  function adapt(target: number) {
+    const auto = hud.quality === 'Auto'
+    const full = !auto || (adaptive.level === 1 && (!engine.canTrace || !hud.spin || traceWeight === 1))
+    tides.observe(fps, full, flight.opening)
+    if (tides.ready && hud.quality !== 'Performance' && tides.canPrepare(flight.radius)) star.prepare()
+    if (auto && adaptive.observe(fps, target, pacing.headroom)) dirty = true
+  }
+  function preparePassage() {
+    const dive = flight.descent
+    if (!dive) {
+      if (flight.approaching) passage.prepare()
+      return
+    }
+    // A failed prewarm, or a result from a previous flight, gets one
+    // fresh attempt on entry. Only this flight's own failure can end it.
+    if (passage.retry() && requestedBy === dive) {
+      flight.reset()
+      hud.setMode('start')
+      hud.notice('Could not load the passage. Flight reset.')
+      dirty = true
+      return
+    }
+    passage.prepare()
+  }
+  function waiting() {
+    const now = performance.now()
+    waitingSince ??= now
+    if (now - waitingSince >= 1000) {
+      hud.notice('Loading passage…')
+      waitingSince = Infinity
+    }
+  }
+  function advance(dt: number) {
+    flight.update(dt, controls(), tides.age)
+    preparePassage()
+    const crossed = !!flight.descent && flight.descent.elapsed >= CROSSING
+    if (crossed && !passage.ready) waiting()
+    else waitingSince = undefined
+    const entered = crossed && passage.ready
+    if (entered !== inside) dirty = true
+    inside = entered
+    if (dirty) size()
+  }
+
+  function encounter(frame: Float32Array, elapsed: number, rate: number) {
+    if (inside) return
+    traceWeight = adaptive.lens(hud.quality, elapsed, hud.spin)
+    if (star.ready) return tides.event(frame, hud.quality, flight, traceWeight > 0, rate)
+  }
+
+  function render(elapsed: number, rate: number) {
+    const { frame, ship } = flight.frame(canvas.width / canvas.height, canvas.height, hud.look, passage.ready)
+    const tide = encounter(frame, elapsed, rate)
+    sound.update({
+      throttle: flight.throttle, boost: flight.boost, proximity: Math.min(1, 3 / flight.radius),
+      surf: flight.surf, surge: flight.surge, starAge: tides.age, shock: tides.shock,
+      tour: flight.tourScore, descent: flight.descent?.elapsed,
+      heading: inside ? -frame[14] : 1, rate,
+    })
+    if (inside) {
+      engine.descend(frame)
+    } else {
+      engine.draw(frame, ship, hud.spin, traceWeight, tide)
+      if (permitLink && frame[3] <= FULL_SHADOW) {
+        permitLink()
+        permitLink = undefined
+      }
+    }
+    // Exclude driver warmup, then measure a full half-second of
+    // invisible plasma with the same clock as the rest of Auto.
+    if (tides.warming(tide)) resetMeter()
+    pacing.track(engine.submitted?.(), hud.quality === 'Auto' ? engine.fence : undefined)
   }
   function present() {
     if (first || dirty || count % 6 === 0) hud.update(engine.name, hud.paused ? 0 : fps, traceWeight > 0)
@@ -139,28 +268,46 @@ function run(engine: Renderer) {
     dirty = false
     count++
   }
-  function tick(now: number) {
-    if (stopped) return
-    requestAnimationFrame(tick)
-    if (document.hidden) return
+  function active(now: number) {
+    if (document.hidden) return false
+    if (paused !== hud.paused) {
+      paused = hud.paused
+      previous = 0
+      resetMeter()
+    }
     meter(now)
     if (currentScale !== hud.quality + ':' + devicePixelRatio) dirty = true
     if (hud.paused) previous = now
-    if (hud.paused && !dirty) return
-    if (!pacing.admit(now)) return
+    return (dirty || !hud.paused) && pacing.admit(now)
+  }
+  function tick(now: number) {
+    if (stopped) return
+    requestAnimationFrame(tick)
+    if (!active(now)) return
     const elapsed = previous ? (now - previous) / 1000 : 0
     previous = now
-    if (dirty) size()
-    const dt = hud.paused ? 0 : Math.min(0.065, elapsed) * hud.rate
-    const movement = controls()
-    flight.update(dt, movement)
-    sound.update(flight.throttle, flight.boost, Math.min(1, 3 / flight.radius), flight.surf, flight.surge)
-    const { frame, ship } = flight.frame(canvas.width / canvas.height, canvas.height, hud.look)
-    traceWeight = adaptive.lens(hud.quality, elapsed, hud.spin)
-    engine.draw(frame, ship, hud.spin, traceWeight)
-    pacing.track(engine.submitted?.())
+    const dive = flight.descent
+    const rate = dive?.rate(hud.rate) ?? hud.rate
+    const step = dive ? dive.step(elapsed, rate, passage.ready) : Math.min(FLIGHT_STEP, elapsed) * rate
+    advance(hud.paused ? 0 : step)
+    render(elapsed, rate)
     present()
   }
-  requestAnimationFrame(tick)
+  // Draw one still. No flight clock, adaptive sampling, keyboard handlers
+  // or background animation while the instructions are on screen.
+  function preview() {
+    size()
+    render(0, hud.rate)
+    present()
+  }
+  preview()
+  // Link while the opening shot is still. Tides still admits the
+  // visitor only after a healthy window of actual flight.
+  if (engine.warmStar && flight.opening) star.prepare()
+  hud.welcome(view === 'dive', () => {
+    controls = input(canvas, hud, flight)
+    count = 0
+    requestAnimationFrame(tick)
+  })
 }
 renderer().then(run).catch(fail)

@@ -77,6 +77,11 @@ button:active { transform: scale(.95); }
   pointer-events: none;
   overflow: hidden;
   transition: opacity 260ms;
+}
+#hud::before {
+  content: '';
+  position: absolute;
+  inset: 0;
   background:
     linear-gradient(to bottom, #0009, #0005 var(--top), transparent min(24vh, 196px)),
     linear-gradient(to top, #000c, #0006 calc(var(--base) + var(--row) + 20px), transparent calc(var(--row) + min(24vh, 208px)));
@@ -112,8 +117,9 @@ button:active { transform: scale(.95); }
   text-transform: uppercase;
 }
 .top h1 img { display: block; }
-.tools { gap: 5px; }
-#help { margin-left: 11px; backdrop-filter: blur(14px); }
+.tools { --tool-gap: 5px; gap: var(--tool-gap); }
+#settings-button { max-width: 44px; }
+#help { margin-left: 11px; max-width: 11em; backdrop-filter: blur(14px); }
 #help svg { width: 19px; }
 .bottom { bottom: var(--base); display: grid; grid-template-columns: 1fr auto 1fr; }
 .telemetry { gap: 24px; justify-self: start; }
@@ -181,7 +187,7 @@ dialog[open] { animation: arrive 160ms ease-out; }
   top: auto;
   bottom: calc(var(--base) + var(--row) + 60px);
   right: calc(var(--side) + 51px);
-  width: 165px;
+  width: 138px;
   max-height: calc(100% - var(--base) - var(--row) - 72px);
   border-radius: 18px;
 }
@@ -272,7 +278,8 @@ kbd {
   font: 500 13px/1.35 var(--numbers);
 }
 .shortcuts { display: grid; grid-template-columns: 1fr 1fr; column-gap: 30px; }
-.touch-tip { display: none; color: #c8c9cd; font-size: 13px; line-height: 1.6; }
+#tour-controls, #entry-controls, .touch-tip { color: #c8c9cd; font-size: 13px; line-height: 1.6; }
+.touch-tip { display: none; }
 @media (any-pointer: coarse) { .touch-tip { display: block; } }
 
 @media (max-width: 950px) {
@@ -281,7 +288,7 @@ kbd {
   .telemetry { gap: 14px; }
   .telemetry div + div { padding-left: 15px; }
   .views { gap: 5px; font-size: 13px; }
-  .tools { gap: 1px; }
+  .tools { --tool-gap: 1px; }
 }
 @media (max-width: 799px) {
   :root { --inset: 16px; }
@@ -319,7 +326,7 @@ kbd {
 @media (max-width: 539px) {
   #help { padding: 0; margin-left: 0; }
   #help span { display: none; }
-  .tools { gap: 0; }
+  .tools { --tool-gap: 0px; }
   .top h1 { font-size: 13px; gap: 7px; letter-spacing: .18em; }
   .top h1 img { width: 30px; }
   .tools button svg { width: 18px; }

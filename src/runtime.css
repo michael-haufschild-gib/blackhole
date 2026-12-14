@@ -16,7 +16,7 @@
 @keyframes bootspin { to { transform:rotate(310deg); } }
 #flight-pad { display: none; }
 @media (any-pointer: coarse) {
-  body:is([data-mode=surf], [data-mode=free]):not(.hud-hidden) #flight-pad {
+  body[data-mode=free]:not(.hud-hidden) #flight-pad {
     display: flex;
     align-items: center;
     gap: 12px;
@@ -53,3 +53,197 @@
   #flight-pad button.active { box-shadow: inset 0 0 20px #ffb971; }
 }
 @media (prefers-reduced-motion:reduce) { #boot::before { animation:none; } #boot { transition:none; } }
+#respawn { order: 2; }
+#respawn svg { width: 19px; height: 19px; }
+#respawn:hover { color: #ffdeb4; }
+#hide { order: 3; }
+.views:has(#respawn:not([hidden])) { gap: 4px; }
+@media (max-width: 815px) {
+  .views:has(#respawn:not([hidden])) #camera span { display: none; }
+  .views:has(#respawn:not([hidden])) { gap: 1px; }
+}
+#fall-controls {
+  display: none;
+  position: absolute;
+  inset-inline: var(--side);
+  bottom: var(--base);
+  gap: 8px;
+  justify-content: center;
+}
+/* Keep the exterior controls in place while the lens clears. They
+   become inert on entry, even before the opacity reaches zero. */
+body[data-descent] #hud::before { opacity: 0; }
+/* A parked pointer must not keep the scene lit or trigger an
+   invisible action. Tab, Escape or a tap can reveal the controls. */
+body[data-descent="crossing"] #space:not(.dragging) { cursor: none; }
+body[data-descent="crossing"] #hud:not(:focus-within) { opacity: 0; }
+body[data-descent="crossing"] #hud:not(:focus-within) button { pointer-events: none; }
+/* The new controls share the old selector’s place. Keep them out of
+   its fade while preserving keyboard access throughout the crossing. */
+body[data-descent="crossing"] #hud:not(:focus-within) #fall-controls { opacity: 0; }
+body[data-descent="crossing"] #hud:focus-within { transition: none; }
+body[data-descent] :is(.bottom, .top h1, #settings-button, #help, #flight-pad) {
+  opacity: 0;
+  visibility: hidden;
+}
+body[data-descent] :is(#settings-button, #help) {
+  overflow: hidden;
+  padding-inline: 0;
+  min-width: 0;
+  max-width: 0;
+  border-width: 0;
+  margin-left: calc(-1 * var(--tool-gap));
+}
+@media (prefers-reduced-motion: no-preference) {
+  body[data-descent] #hud::before { transition: opacity 620ms ease-in-out; }
+  body[data-descent] :is(.bottom, .top h1, #flight-pad) {
+    transition: opacity 260ms, visibility 260ms;
+  }
+  body[data-descent] :is(#settings-button, #help) {
+    transition: opacity 180ms, visibility 180ms, min-width 300ms 160ms,
+      max-width 300ms 160ms, padding 300ms 160ms, margin 300ms 160ms, border-width 300ms 160ms;
+  }
+  body[data-descent="inside"] #fall-controls { animation: fall-in 280ms backwards; }
+  @keyframes fall-in { from { opacity: 0; visibility: hidden; } }
+}
+body[data-descent="arrival"] #turn { display: none; }
+body[data-descent] #fall-controls { display: flex; }
+body[data-descent] { background: black; }
+#fall-controls button { background: #06070988; backdrop-filter: blur(14px); }
+#fall-controls svg { width: 17px; }
+#restart { padding: 0; }
+@media (hover: hover) {
+  #fall-controls button:hover { background: #25262bbf; }
+}
+body[data-descent="arrival"] #fall-controls { justify-content: flex-end; }
+
+/* Keep the rim and its reflection visible between the wordmark and the flight guide. */
+#launch {
+  inset: 0;
+  width: 100%;
+  max-width: none;
+  height: 100%;
+  max-height: none;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: transparent;
+  backdrop-filter: none;
+}
+#launch[open] {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  padding: max(env(safe-area-inset-top), 7vh) max(16px, env(safe-area-inset-left), env(safe-area-inset-right))
+           calc(max(20px, 5.5vh) + env(safe-area-inset-bottom));
+  animation: none;
+}
+#launch::backdrop {
+  background: linear-gradient(#010204ac, transparent 34%, transparent 65%, #010204a8);
+}
+#launch-title {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  padding-left: .3em;
+  text-transform: uppercase;
+  font: 510 clamp(22px, 3vw, 38px)/1 var(--numbers);
+  letter-spacing: .32em;
+  text-shadow: 0 2px 24px #000, 0 1px 6px #000b;
+}
+#launch-title img { width: 1.72em; height: auto; filter: drop-shadow(0 2px 12px #000); }
+.briefing {
+  width: min(570px, 100%);
+  padding: 20px 22px 16px;
+  border-radius: 24px;
+  background: linear-gradient(145deg, #181b20dc, #090b10d9);
+  backdrop-filter: blur(24px);
+  border: var(--line);
+  box-shadow: 0 12px 50px #0007;
+}
+#guide, #guide li, .launch-actions { display: flex; align-items: center; }
+#guide, .launch-actions { justify-content: space-between; gap: 10px; }
+#guide { padding: 0 4px 18px; list-style: none; font-size: 13px; }
+#guide li { gap: 8px; white-space: nowrap; }
+#guide svg { width: 18px; height: 18px; color: #ffdeb4; }
+#guide kbd { color: #ffdeb4; }
+#guide #touch-tip { display: none; }
+.launch-actions { border-top: 1px solid #ffffff21; padding-top: 16px; }
+#start-sound { flex-shrink: 0; padding-inline: 12px; }
+#start-sound[aria-pressed=false] { color: #bfc2c7; }
+#start {
+  height: 48px;
+  width: 45%;
+  font-size: 16px;
+  font-weight: 720;
+  background: #fff1dc;
+  color: #1d1612;
+  gap: 12px;
+}
+#start svg { transition: transform 200ms; }
+@media (hover: hover) {
+  #start:hover { background: #fffaf0; }
+  #start:hover svg { transform: translateX(4px); }
+}
+@media (max-width: 580px), (pointer: coarse) {
+  .briefing { width: min(380px, 100%); padding: 16px; }
+  #guide { display: grid; grid-template-columns: auto auto; padding: 0 6px 16px; }
+  #launch-title { gap: 12px; }
+  .launch-actions { padding-top: 12px; }
+}
+/* Keep key hints on small windows and laptops with a secondary touchscreen. */
+@media (pointer: coarse) {
+  #guide #desktop-tip, #guide .key-tip { display: none; }
+  #guide #touch-tip { display: flex; }
+}
+@media (max-width: 355px) {
+  #guide { padding-inline: 0; font-size: 12px; }
+  #guide li { gap: 5px; }
+  .hud-hidden #touch-tip svg { display: none; }
+  #start-sound { padding-inline: 6px; }
+}
+@media (max-height: 540px) {
+  #launch[open] { padding-block: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-bottom)); }
+  #launch-title { font-size: 20px; }
+  .briefing { padding-block: 12px; }
+  #guide { padding-bottom: 10px; }
+  .launch-actions { padding-top: 10px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  #start:hover svg { transform: none; }
+}
+@media (max-height: 480px) and (min-width: 530px) {
+  .briefing {
+    width: min(630px, 100%);
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    padding: 9px 12px;
+  }
+  #guide { display: grid; grid-template-columns: auto auto; gap: 6px 12px; padding: 0 0 0 6px; }
+  .launch-actions {
+    flex: 1;
+    padding: 0 0 0 6px;
+    border: none;
+    border-left: 1px solid #ffffff21;
+    gap: 4px;
+  }
+  #start-sound { padding-inline: 8px; }
+}
+@media (max-width: 264px), (pointer: coarse) and (max-height: 480px) and (min-width: 530px) and (max-width: 660px) {
+  #guide { grid-template-columns: auto; gap: 4px; }
+  #guide svg { width: 15px; height: 15px; }
+}
+@media (max-width: 300px) {
+  #launch-title { font-size: 16px; }
+  .briefing { padding-inline: 9px; }
+  #guide { gap: 4px; }
+  #start { gap: 6px; }
+}
+@media (max-width: 264px) {
+  .launch-actions { flex-wrap: wrap; justify-content: center; gap: 4px; }
+  #start { width: 100%; }
+}

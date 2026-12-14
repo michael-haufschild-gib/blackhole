@@ -1,5 +1,7 @@
 import {
   ArrowDown,
+  ArrowRight,
+  ArrowLeftRight,
   ArrowUp,
   Camera as CameraIcon,
   Check,
@@ -7,21 +9,28 @@ import {
   ChevronUp,
   createElement,
   EyeOff,
+  Joystick,
   Keyboard,
   Maximize,
+  Mouse,
+  Move,
+  MoveDiagonal,
   Minimize,
   Navigation2,
   Orbit,
   Pause,
   Play,
+  Pointer,
   RotateCcw,
+  Route,
   SlidersHorizontal,
+  Star,
   Volume2,
   VolumeX,
-  Waves,
   X,
   type IconNode,
 } from 'lucide'
+import type { Descent } from './flight/descent.ts'
 import { DEFAULT_SPIN } from './render/lens.ts'
 import { DEFAULT_DOPPLER, type Camera, type Flight, type Mode } from './flight.ts'
 
@@ -41,16 +50,39 @@ function write(element: Element, text: string) {
   if (element.textContent !== text) element.textContent = text
 }
 
+const modeNames = { start: 'Start', free: 'Free Flight', tour: 'Tour' }
+
 const bindings = {
-  orbit: ['Orbit', 'Zoom', 'Approach / retreat', 'Orbit left / right'],
-  free: ['Free flight', 'Thrust power', 'Forward / reverse', 'Strafe left / right'],
-  surf: ['Disk surf', 'Orbit radius', 'Faster / slower', 'Move inward / outward'],
+  start: {
+    steer: 'Rotate view', zoom: 'Zoom', thrust: 'Approach / retreat',
+    turn: 'Rotate left / right', rise: 'Lower / raise view', boost: 'Move faster',
+  },
+  free: {
+    steer: 'Look around', zoom: 'Thrust power', thrust: 'Forward / reverse',
+    turn: 'Turn left / right', rise: 'Descend / ascend', boost: 'Boost',
+  },
 }
 
 const touchControls = {
-  orbit: 'Drag to orbit and pinch to zoom. Free flight and Disk surf add a stick and altitude controls.',
-  free: 'Drag to aim and pinch to adjust thrust. Use the stick to fly, the arrows to change altitude and the double chevron to boost.',
-  surf: 'Drag to look around and pinch to change radius. Move the stick up or down for speed and left or right for radius. Hold an arrow to change clearance or the double chevron to boost.',
+  start: 'Drag to rotate the view and pinch to zoom.',
+  free: 'Drag to look around. Push the stick up or down to fly, left or right to turn. Pinch to adjust thrust.',
+  tour: 'Drag or pinch to take over. The flight stick appears in Free Flight.',
+}
+
+// Dragging during the automatic approach cancels it. Once inside,
+// looking around replaces steering and the flight menu is unavailable.
+const afterEntry = [Move, 'Drag after entry'] as const
+const launchGuide = {
+  start: [[Move, 'Drag to rotate'], [Mouse, 'Scroll to zoom'], [MoveDiagonal, 'Pinch to zoom']],
+  free: [[Move, 'Drag to look'], ['WASD', 'Fly and turn'], [Joystick, 'Stick to fly']],
+  tour: [[Route, 'Guided tour'], [Move, 'Steer to take over'], [Move, 'Drag to take over']],
+  dive: [[Orbit, 'Auto dive'], afterEntry, afterEntry],
+} as const
+
+function tip(id: string, [symbol, label]: readonly [IconNode | string, string]) {
+  const marker = typeof symbol === 'string' ? document.createElement('kbd') : icon(symbol)
+  if (typeof symbol === 'string') marker.textContent = symbol
+  byId(id).replaceChildren(marker, ' ' + label)
 }
 
 const sliders = [
@@ -81,6 +113,7 @@ export class Hud {
   onInterrupt?: () => void
 
   private sound = false
+  private revealed = false
   private noticeTimer?: number
   private settings = byId<HTMLDialogElement>('settings')
   private controls = byId<HTMLDialogElement>('controls')
@@ -93,7 +126,7 @@ export class Hud {
     private flight: Flight,
     private onPause: (paused: boolean) => void,
     private onSound: (enabled: boolean) => Promise<void>,
-    onReset: () => void,
+    private onReset: () => void,
   ) {
     // Keep Space bound to flight after a pointer click. Tab navigation still
     // focuses each button and enables normal keyboard activation.
@@ -123,12 +156,16 @@ export class Hud {
     byId('descend').append(icon(ArrowDown))
     byId('boost').append(icon(ChevronsUp))
 
-    const modeIcons = { orbit: Orbit, free: Navigation2, surf: Waves }
+    const modeIcons = { start: Orbit, free: Navigation2, tour: Route }
     this.modes.forEach((button) => {
       const mode = button.dataset.mode as Mode
       button.prepend(icon(modeIcons[mode]))
       button.onclick = () => this.setMode(mode)
     })
+    byId('turn').prepend(icon(ArrowLeftRight))
+    byId('turn').onclick = () => this.flight.descent?.turn()
+    byId('restart').append(icon(RotateCcw))
+    byId('restart').onclick = () => this.reset()
     byId('hide').append(icon(EyeOff))
     byId('hide').onclick = () => this.setHidden(true)
     const camera = byId('camera')
@@ -136,14 +173,10 @@ export class Hud {
     camera.append(icon(ChevronUp))
     camera.onclick = () => {
       this.open(this.cameras)
+      this.cameras.querySelector<HTMLButtonElement>('[aria-pressed=true]')?.focus()
       camera.setAttribute('aria-expanded', 'true')
     }
     this.cameras.onclose = () => camera.setAttribute('aria-expanded', String(this.cameras.open))
-    byId('tour').append(icon(Check))
-    byId('tour').onclick = () => {
-      this.toggleTour()
-      this.cameras.close()
-    }
     this.views.forEach((button) => {
       button.append(icon(Check))
       button.onclick = () => {
@@ -202,12 +235,50 @@ export class Hud {
       resetSliders.forEach((reset) => reset())
     }
     byId('reset-view').prepend(icon(RotateCcw))
-    byId('reset-view').onclick = () => {
-      this.close()
-      onReset()
-      this.syncFlight()
+    byId('reset-view').onclick = () => this.reset()
+  }
+
+  welcome(dive: boolean, start: () => void) {
+    const panel = byId<HTMLDialogElement>('launch')
+    const preference = byId('start-sound')
+    const button = byId('start')
+    let enabled = true
+    const [motion, desktop, touch] = launchGuide[dive ? 'dive' : this.flight.mode]
+    const hiddenStick = this.hidden && !dive && this.flight.mode === 'free'
+    tip('motion-tip', motion)
+    tip('desktop-tip', desktop)
+    tip('touch-tip', hiddenStick ? [Pointer, 'Tap to show controls'] : touch)
+    tip('shortcut-tip', dive ? ['B', 'Look back'] : ['?', 'Controls'])
+    button.append(icon(ArrowRight))
+    preference.prepend(icon(Volume2))
+    preference.onclick = () => {
+      enabled = !enabled
+      preference.setAttribute('aria-pressed', String(enabled))
+      preference.firstElementChild!.replaceWith(icon(enabled ? Volume2 : VolumeX))
+      write(preference.querySelector('span')!, enabled ? 'Sound on' : 'Sound off')
     }
-    byId('hud').hidden = false
+    panel.oncancel = event => event.preventDefault()
+    button.onclick = () => {
+      // AudioContext.resume() must run while the click still has user activation.
+      if (enabled) void this.toggleSound()
+      panel.close()
+      byId('hud').hidden = false
+      start()
+    }
+    panel.showModal()
+  }
+
+  enableStar(request: () => string | undefined) {
+    const star = byId('respawn')
+    star.hidden = false
+    star.append(icon(Star))
+    star.onclick = () => {
+      const message = request()
+      if (message) this.notice(message)
+      else if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        star.animate([{ color: '#ffb669', transform: 'scale(1.25)' }, {}], { duration: 640 })
+      }
+    }
   }
 
   get menuOpen() {
@@ -233,26 +304,30 @@ export class Hud {
       this.close()
     }
     this.hidden = hidden
+    this.revealed = !!this.flight.descent && !hidden
     document.body.classList.toggle('hud-hidden', hidden)
     byId('hud').inert = hidden
+    this.syncPad()
   }
 
   toggleHelp() {
+    if (this.flight.descent) return
     if (this.controls.open) return this.controls.close()
     this.close()
-    const [mode, zoom, thrust, strafe] = bindings[this.flight.mode]
-    write(byId('mode-name'), mode)
-    write(byId('touch-controls'), touchControls[this.flight.mode])
-    write(byId('zoom-label'), zoom)
-    write(byId('thrust-label'), thrust)
-    write(byId('strafe-label'), strafe)
+    const { mode } = this.flight
+    const profile = mode === 'start' ? 'start' : 'free'
+    write(byId('mode-name'), modeNames[mode])
+    byId('tour-controls').hidden = mode !== 'tour'
+    byId('entry-controls').hidden = mode !== 'free'
+    write(byId('touch-controls'), touchControls[mode])
+    for (const [action, label] of Object.entries(bindings[profile])) write(byId(action + '-label'), label)
     this.open(this.controls)
   }
 
   togglePause() {
     this.paused = !this.paused
     if (this.paused) this.onInterrupt?.()
-    byId('flight-pad').hidden = this.paused || this.flight.touring
+    this.syncPad()
     iconButton('pause', this.paused ? Play : Pause, this.paused ? 'Resume' : 'Pause', 'Space')
     this.onPause(this.paused)
   }
@@ -264,11 +339,15 @@ export class Hud {
     try {
       await this.onSound(desired)
     } catch {
-      if (this.sound !== desired) return
-      this.sound = false
-      iconButton('sound', VolumeX, 'Enable sound', 'M')
-      this.notice('Audio unavailable')
+      if (this.sound === desired) this.soundUnavailable()
     }
+  }
+
+  soundUnavailable() {
+    if (!this.sound) return
+    this.sound = false
+    iconButton('sound', VolumeX, 'Enable sound', 'M')
+    this.notice('Audio unavailable. Tap the speaker or press M to retry.')
   }
 
   async toggleFullscreen() {
@@ -286,10 +365,10 @@ export class Hud {
     this.syncFlight()
   }
 
-  toggleTour() {
+  reset() {
     this.onInterrupt?.()
-    if (this.flight.touring) this.flight.select(this.flight.mode)
-    else this.flight.tour()
+    this.close()
+    this.onReset()
     this.syncFlight()
   }
 
@@ -306,24 +385,42 @@ export class Hud {
     )
   }
 
-  private get cameraLabel() {
-    return this.flight.touring ? 'Grand tour' : this.flight.camera + ' cam'
+  private syncPad() {
+    byId('flight-pad').hidden = this.paused || this.hidden || this.flight.mode !== 'free'
+  }
+
+  private handoff(inside: boolean) {
+    const exterior = '.bottom, #settings-button, #help, #flight-pad'
+    // Park existing focus on the scene during the fade. A fresh Tab
+    // reaches sound, pause and the two descent actions in order.
+    if (document.activeElement?.closest(inside ? '#hud' : '#fall-controls')) {
+      byId(inside ? 'space' : 'pause').focus({ preventScroll: true })
+    }
+    this.revealed = false
+    document.querySelectorAll<HTMLElement>(exterior).forEach(item => { item.inert = inside })
   }
 
   private syncFlight() {
-    const { mode, camera, touring } = this.flight
+    const { mode, camera } = this.flight
     document.body.dataset.mode = mode
-    byId('flight-pad').hidden = this.paused || touring
+    const replay = byId('respawn')
+    const label = mode === 'tour' ? 'Replay star and restart Tour' : 'Respawn star'
+    replay.title = label
+    replay.setAttribute('aria-label', label)
+    this.syncPad()
     this.modes.forEach((button) => button.setAttribute('aria-pressed', String(button.dataset.mode === mode)))
-    this.views.forEach((button) =>
-      button.setAttribute('aria-pressed', String(!touring && button.dataset.camera === camera)),
-    )
-    byId('tour').setAttribute('aria-pressed', String(touring))
-    write(byId('camera').querySelector('span')!, this.cameraLabel)
-    byId('camera').setAttribute('aria-label', this.cameraLabel)
+    this.views.forEach((button) => button.setAttribute('aria-pressed', String(button.dataset.camera === camera)))
+    write(byId('camera').querySelector('span')!, camera)
+    byId('camera').setAttribute('aria-label', camera)
   }
 
-  private notice(message: string) {
+  notice(message: string) {
+    // Optional work can fail behind the launch dialog.
+    const panel = byId<HTMLDialogElement>('launch')
+    if (panel.open) {
+      panel.addEventListener('close', () => this.notice(message), { once: true })
+      return
+    }
     const toast = byId('hud-notice')
     toast.textContent = message
     toast.hidden = false
@@ -333,7 +430,49 @@ export class Hud {
     }, 2400)
   }
 
+  private phase(dive: Descent) {
+    // Let the point fill the frame before showing the controls.
+    if (dive.emerging && !this.revealed && !this.paused && byId('hud-notice').hidden) {
+      return 'crossing'
+    }
+    return dive.arrived ? 'arrival' : 'inside'
+  }
+
+  private syncDescent() {
+    const dive = this.flight.descent
+    const body = document.body
+    if (!dive) {
+      if (body.dataset.descent) {
+        this.handoff(false)
+        delete body.dataset.descent
+        byId('space').setAttribute('aria-label', 'Black hole flight simulation')
+        byId('space').setAttribute('aria-description', 'Press ? for flight controls.')
+      }
+      return false
+    }
+    if (!body.dataset.descent) {
+      this.close()
+      // Keep an active look gesture. The descent ignores thrust and
+      // reset clears the held flight controls before returning outside.
+      this.handoff(true)
+      this.syncFlight()
+    }
+    const phase = this.phase(dive)
+    if (body.dataset.descent !== phase) {
+      body.dataset.descent = phase
+      const description = dive.arrived ? 'Mr Knuffi, the singing singularity' : 'Falling toward the singularity'
+      byId('space').setAttribute('aria-label', description)
+      byId('space').setAttribute('aria-description', 'Press R to reset flight.')
+    }
+    byId('turn').hidden = !dive.steerable
+    const action = dive.behind ? 'Look ahead' : 'Look back'
+    write(byId('turn').querySelector('span')!, action)
+    byId('turn').title = action + ' (B)'
+    return true
+  }
+
   update(backend: string, fps: number, tracing: boolean) {
+    if (this.syncDescent()) return
     const { speed, radius, mode } = this.flight
     write(byId('speed'), speed.toFixed(2))
     write(byId('radius'), radius.toFixed(1))
@@ -343,7 +482,7 @@ export class Hud {
     }
     if (
       document.body.dataset.mode !== mode ||
-      byId('camera').getAttribute('aria-label') !== this.cameraLabel
+      byId('camera').getAttribute('aria-label') !== this.flight.camera
     ) {
       this.syncFlight()
     }
