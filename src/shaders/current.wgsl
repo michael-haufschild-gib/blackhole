@@ -10,7 +10,9 @@ fn currents(d:vec3f,t:f32) -> vec3f {
   let radial = max(length(d.xy),1e-5);
   let axis = d.xy/radial;
   let pixel = 2.0*f.up.w/f.front.w;
-  let shift = vec2f(0.493*sin(0.309*travel),0.421*cos(travel*0.423));
+  // Cross the channel once. The near and far wakes open around
+  // the same light while fresh material continues at full speed.
+  let shift = vec2f(0.34*sin(0.037*travel-0.87),0.28*cos(0.059*travel));
   let chord = dot(shift,axis);
   // The fine field travels about 0.012 texture lengths in one
   // exposure. Use the same physical texel pitch on both volumes.
@@ -95,15 +97,15 @@ fn ribbons(d:vec3f,t:f32) -> vec3f {
   // Filter each curtain over the distance it sweeps during a frame.
   // The last fold passes close to the eye as the vault comes into view.
   let shutter = 0.0082*(1.81+0.2516*cos(0.37*age));
-  let velocity = vec2f(0.22518*cos(0.417*travel-0.23)+0.08774*cos(0.82*travel),
-    -0.6016*sin(0.64*travel-0.42)+0.0888*cos(0.37*travel));
+  let drift = vec2f(0.46,0.89);
+  let rate = vec2f(0.066,0.106);
+  let phase = travel*rate+vec2f(-0.4,1.34);
+  let velocity = drift*rate*cos(phase);
   // Skim the cold lip, drop below the curtains, then climb alongside
   // the opposite hem before the first stone return comes into view.
   let bank = -0.76+2.2*smoothstep(9.7,14.58,t)-0.83*smoothstep(14.6,17.16,t);
   let dir = turn(d.xy,bank);
-  let shift = 0.54*sin(0.417*travel-0.23)+0.107*sin(0.82*travel);
-  let rise = 0.94*cos(0.64*travel-0.42)+0.24*sin(0.37*travel);
-  let eye = vec2f(shift,rise);
+  let eye = drift*sin(phase);
   let pitch = select(0.0,1.0,textureDimensions(vapor).x>96u);
   let pixel = 2.0*f.up.w/f.front.w;
   var col = vec3f(0.0);

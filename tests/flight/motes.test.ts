@@ -50,15 +50,12 @@ function cover(frame: Float32Array, radii: Map<number, number>, x: number, y: nu
   const ray = (i: number) => frame[i+12] + frame[11] * (frame[i+4] * x * frame[7] + frame[i+8] * y)
   const z = -ray(2)
   if (Math.abs(z) < 0.001) return
-  // Independent ray-plane construction. Include drift in either direction.
   // A rotation of the cells cannot enlarge the projected radial distance.
   const slope = Math.hypot(ray(0), ray(1)) / Math.abs(z)
-  for (const ratio of [Math.abs(slope - 0.079), slope, slope + 0.079]) {
-    const exit = 9 / Math.hypot(1, ratio)
-    for (let k = 0; k < exit; k++) {
-      const extent = 2.7 * ratio * Math.min(k + 1, exit)
-      assert.ok((radii.get(z > 0 ? k : k + 9) ?? 0) >= extent, 'mote cell clipped at sheet ' + k)
-    }
+  const exit = 9 / Math.hypot(1, slope)
+  for (let k = 0; k < exit; k++) {
+    const extent = 2.7 * slope * Math.min(k + 1, exit)
+    assert.ok((radii.get(z > 0 ? k : k + 9) ?? 0) >= extent, 'mote cell clipped at sheet ' + k)
   }
 }
 
@@ -84,7 +81,7 @@ function cull(frame: Float32Array) {
 }
 
 // The sign of each coordinate is independent of plane depth.
-// Try extreme turns and shear toward either edge at all corners.
+// Try extreme sheet rotations at all corners.
 function assertSide(frame: Float32Array, x: number, y: number) {
   const side = cull(frame)
   if (!side) return
@@ -92,8 +89,7 @@ function assertSide(frame: Float32Array, x: number, y: number) {
   for (const angle of [-0.054, 0, 0.054]) {
     const a = Math.cos(angle), b = Math.sin(angle)
     const u = side <= 2 ? a*ray(0) - b*ray(1) : b*ray(0) + a*ray(1)
-    const bound = 0.079*Math.abs(ray(2))
-    assert.ok(side % 2 ? u > bound : u < -bound, 'cut into a visible half sheet')
+    assert.ok(side % 2 ? u > 0 : u < 0, 'cut into a visible half sheet')
   }
 }
 

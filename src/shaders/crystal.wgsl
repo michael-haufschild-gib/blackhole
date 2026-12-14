@@ -1,13 +1,8 @@
-// Four successive whorls from a much longer avenue of moving crystals.
+// One opening formed by four counter-rotating whorls.
 // Each shard is an octahedron, cut from four pairs of opposing planes.
 const CUTS = array<vec3f,4>(
   vec3f(1,1,1),vec3f(1,1,-1),vec3f(1,-1,1),vec3f(1,-1,-1)
 );
-
-fn pivot(v:vec3f,angle:f32) -> vec3f {
-  let p = turn(v.xz,angle);
-  return vec3f(p.x,v.y,p.y);
-}
 
 // A finite sphere of light around the crowns. The reflection and
 // the image trapped inside the gem visit different parts of this sky.
@@ -216,7 +211,7 @@ fn shard(p:vec3f,eye:vec3f,ray:vec3f,basis:mat3x3f,width:f32,seed:f32,age:f32) -
   let face = normalize(basis*cutNormal(entry,side,near));
   // Keep the shutter open for the faster passes. Axial motion projects
   // away from the center while the whorls sweep around it.
-  let motion = mix(f.banks[3].z,f.banks[3].w,smoothstep(0.0,0.91,ray.z));
+  let motion = f.banks[3].z;
   let sweep = (0.013+0.0027*near)*length(ray.xy);
   let aperture = motion*(0.003+sweep);
   let spot = near*2.0*f.up.w/f.front.w+aperture;
@@ -227,8 +222,8 @@ fn shard(p:vec3f,eye:vec3f,ray:vec3f,basis:mat3x3f,width:f32,seed:f32,age:f32) -
   return cover*facet(p+d*near,eye+ray*near,ray,face,basis,seed,px,age,spot,rim);
 }
 
-fn petal(eye:vec3f,ray:vec3f,projected:vec2f,crown:Crown,age:f32,slope:f32,radial:f32) -> vec4f {
-  let index = round((atan2(projected.y,projected.x)-crown.plane.z)/crown.plane.w);
+fn petal(eye:vec3f,ray:vec3f,crown:Crown,age:f32,slope:f32,radial:f32) -> vec4f {
+  let index = round((atan2(ray.y,ray.x)-crown.plane.z)/crown.plane.w);
   let blade = f.blades[u32(crown.bounds.w+index)];
   if (slope<blade.below.w*radial || slope>blade.origin.w*radial) { return vec4f(0.0); }
   let basis = mat3x3f(blade.along.xyz,blade.across.xyz,blade.below.xyz);
@@ -263,26 +258,21 @@ fn corona(d:vec3f,age:f32) -> vec3f {
 fn crystal(d:vec3f,t:f32) -> vec4f {
   let age = t-60.0;
   let clock = f.banks[3].x;
-  let fade = smoothstep(56.5,60.9,t)*(1.0-smoothstep(75.7,78.2,t));
-  let a = turn(d.xz,f.passage.x);
-  let local = vec3f(a.x,turn(vec2f(d.y,a.y),f.passage.y));
-  let ray = pivot(vec3f(turn(local.xy,f.passage.z),local.z),f.passage.w);
-  // Signed squares keep the two cones ordered through the origin.
+  let fade = 1.0-smoothstep(75.7,78.2,t);
+  let ray = vec3f(turn(d.xy,f.passage.z),d.z);
   let slope = ray.z*abs(ray.z);
-  let eye = vec3f(f.drift.x,0.0,f.drift.z);
-  let head = i32(f.drift.y);
+  let radial = dot(ray.xy,ray.xy);
+  let eye = vec3f(0.0,0.0,f.drift.z);
   var col = vec3f(0.0);
   var trans = 1.0;
   for (var j=0;j<4;j++) {
-    // Traverse the circular buffer from the eye out on either side.
-    let crown = f.crowns[(head+select(3-j,j,ray.z>0.0))&3];
-    let projected = vec2f(ray.x+crown.plane.y*ray.z,ray.y);
-    let radial = dot(projected,projected);
+    // The same four layers in reverse order behind the eye.
+    let crown = f.crowns[select(3-j,j,ray.z>0.0)];
     if (slope<crown.bounds.x*radial || slope>crown.bounds.y*radial || crown.bounds.z<=0.0) { continue; }
-    let surface = crown.bounds.z*petal(eye,ray,projected,crown,clock,slope,radial);
+    let surface = crown.bounds.z*petal(eye,ray,crown,clock,slope,radial);
     col += trans*surface.rgb;
     trans *= 1.0-surface.a;
   }
-  col += (0.21+0.79*trans)*corona(local,age);
+  col += f.banks[3].w*(0.21+0.79*trans)*corona(d,age);
   return fade*vec4f(col,1.0-trans);
 }

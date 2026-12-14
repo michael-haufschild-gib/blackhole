@@ -17,6 +17,7 @@ export const FULL_SHADOW = Math.fround(-lastLight / CROSSING)
 export const ARRIVAL = entrance + 2
 export const REFOCUS = entrance - 2
 export const FLIGHT_STEP = 0.065
+export const MAX_RATE = 4
 export const STAGE_STEP = 0.5
 const { sin, cos, PI } = Math
 
@@ -25,7 +26,7 @@ const { sin, cos, PI } = Math
 // wave fronts pass on downbeats. Come back to real time in the last
 // three bars so the singer and the opening petals share the same eye.
 const destination = 80
-const chapter = track(
+export const chapter = track(
   [4, -1], [FIRST_LIGHT, 1], [8, 3], [10.5, 5.12], [13, 5.87], [18.3, 6.69],
   [30, 8.19], [40, 9.7], [52.5, 11.76], [70, 15.2], [85, 19.3], [100, 24.15],
   [110, 27.5], [130, 32.7], [150, 38.3], [160, 41], [175, 44.8], [186.67, 47.79],
@@ -33,14 +34,22 @@ const chapter = track(
   [266, 69], [269, 70.08], [271, 71.42], [273, 73], [274, 74], [entrance, destination], [284, 84],
 )
 
+// The light remains on the line of flight. Bank across each wave
+// once, straighten on the way out of the gallery and follow the
+// bend in the coastline into the climb.
+const bank = track(
+  [10, 0], [37, -0.094], [64, 0.121], [92, -0.048], [105, 0],
+  [119, 0.056], [134, -0.049], [147, 0.086], [160, 0],
+)
+
 function projection(aspect: number, t: number) {
   const bend = ramp(4, 9.7, t) - ramp(9.7, 15.2, t) + ramp(15.2, 21.5, t)
   const coast = ramp(23, 30, t) - ramp(39, 45, t)
   const reach = ramp(45, 55, t) - ramp(57, 64, t)
-  const aperture = 0.72 + 0.15*bend + 0.048*sin(t*0.45) - 0.28*coast + 0.19*reach
+  const aperture = 0.72 + 0.15*bend + 0.022*sin(t*0.45) - 0.28*coast + 0.19*reach
   const open = aperture * Math.max(1, 0.72/aspect)
   const portrait = 0.298 * Math.max(1, 0.83/aspect)
-  return ease(open, portrait, ramp(destination-4.5, destination+2.4, t))
+  return ease(open, portrait, ramp(destination-7, destination+0.78, t))
 }
 
 // The stage and the actor use the same foot origin. Before arrival the
@@ -54,9 +63,11 @@ function stage(f: Float32Array, t: number, pan: number, tilt: number) {
   const phase = (2*PI/refrain)*seconds
   const dock = ramp(ARRIVAL, ARRIVAL+1.8, t)
   const yaw = dock*(pan + 0.123*sin(phase*2) + 0.046*sin(phase*5))
-  const pitch = 0.089*ramp(-1, 2.5, since) + dock*(tilt + 0.032*cos(phase*3))
-  const glide = Math.max(0, 2.38 - since)
-  const distance = 7.55 + 0.63*glide**2*ramp(0, 2.3, glide) + dock*(0.24*sin(phase*3) + 0.062*cos(phase*8))
+  const pitch = 0.089*ramp(-1, 1.84, since) + dock*(tilt + 0.032*cos(phase*3))
+  // Finish the dolly with a cubic ease into the orbit. The hand
+  // and the wink are readable before the first syllable.
+  const glide = clamp(2.38 - since, 0, 18)
+  const distance = 7.55 + 0.075*glide**3 + dock*(0.24*sin(phase*3) + 0.062*cos(phase*8))
   const light = ramp(-7.35, -3.46, since)
   f[18] = seconds
   f[19] = light
@@ -75,6 +86,10 @@ function stage(f: Float32Array, t: number, pan: number, tilt: number) {
     f[31] = rightImpact(seconds)
     // 32 remains the interior flag for the common exposure pass.
     f.set(right, 33)
+  } else {
+    // The lake appears before the singer. A previous take must not
+    // leave his footprints on the unoccupied stage.
+    f.fill(0, 24)
   }
   return { yaw, pitch }
 }
@@ -107,8 +122,14 @@ export class Descent {
   }
 
   step(seconds: number, rate: number, ready: boolean) {
-    if (!seconds || this.elapsed < lastLight || this.elapsed >= FIRST_LIGHT) {
+    if (!seconds || this.elapsed >= FIRST_LIGHT) {
       return Math.min(seconds, this.steerable ? FLIGHT_STEP : STAGE_STEP) * rate
+    }
+    // A 4× frame can straddle both last light and the renderer
+    // switch. Count only its capped time and wait at the switch.
+    if (this.elapsed < lastLight) {
+      seconds = Math.min(seconds, FLIGHT_STEP)
+      if (this.elapsed + seconds * rate < lastLight) return seconds * rate
     }
     // Linking and the first submission can stall a cold driver. Count
     // that time toward the three dark seconds, catching up in bounded
@@ -154,17 +175,11 @@ export class Descent {
     const f = this.data
     const elapsed = this.elapsed
     const t = Math.max(1, chapter(elapsed))
-    const freedom = ramp(CROSSING, CROSSING+0.46, elapsed) * (1 - ramp(REFOCUS, entrance+0.4, elapsed))
+    const freedom = ramp(CROSSING, CROSSING+0.46, elapsed) * (1 - ramp(REFOCUS, entrance, elapsed))
     const camera = stage(f, elapsed, this.pan, this.tilt)
-    const spin = 0.129*sin(0.59*t) + 0.061*sin(1.12*t)
-    // Lean into the two components of the slalom above the water.
-    const coast = elapsed - 100
-    const drift = 0.134*sin(0.37*coast-4.17) + 0.048*sin(0.817*coast+0.68)
-      + 0.17*(ramp(137,146,elapsed)-ramp(146,160,elapsed))
     const turn = 0.246*sin(0.33*t-0.68) - 0.093*cos(0.26*t)
-    const bank = spin*(ramp(2.6,7,t)-ramp(21,27,t)) + drift*(ramp(22,28,t)-ramp(39,45,t))
-      + turn*(ramp(37,46,t)-ramp(65,destination-7,t))
-    const axes = basis(this.yaw*freedom + camera.yaw, this.pitch*freedom + camera.pitch, bank)
+    const roll = bank(elapsed) + turn*(ramp(37,46,t)-ramp(65,destination-7,t))
+    const axes = basis(this.yaw*freedom + camera.yaw, this.pitch*freedom + camera.pitch, roll)
     f[3] = elapsed
     f[32] = -t // negative chapter position marks an interior exposure
     f.set(axes.right, 4)

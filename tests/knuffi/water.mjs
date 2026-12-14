@@ -56,3 +56,41 @@ export function reflection(canvas, engine, ctx) {
   }
   return { body: body / cut, face: face / (w * h - cut) }
 }
+
+// Track the brightest light on each spoke above his shoulders,
+// in stage units, so the camera's own orbit cannot pass for motion.
+function halo(data, w, h, scale) {
+  const peaks = []
+  for (let i = -28; i <= 28; i++) {
+    const x = Math.sin(i * 0.031), y = Math.cos(i * 0.031)
+    let light = 0, peak = 0
+    for (let r = Math.floor(1.52 * scale); r < 2.22 * scale; r++) {
+      const row = Math.round(h / 2 - y * r)
+      if (row < 0) continue
+      const k = 4 * (row * w + Math.round(w / 2 + x * r))
+      const energy = data[k] + data[k + 1] + data[k + 2]
+      if (energy > light) {
+        peak = r / scale
+        light = energy
+      }
+    }
+    peaks.push(peak)
+  }
+  return peaks.sort((a, b) => a - b)[28]
+}
+
+export function performanceLight(canvas, engine, ctx) {
+  const { width, height } = canvas
+  const shot = new Descent([0, 0.26, 0.966])
+  function sample(t) {
+    shot.elapsed = entrance + t
+    const f = shot.frame(width / height, height, [0.35, 1.7]).frame
+    const depth = Math.hypot(f[20], f[21] + 1.46, f[22])
+    engine.descend(f)
+    ctx.drawImage(canvas, 0, 0)
+    const data = ctx.getImageData(0, 0, width, height).data
+    return halo(data, width, height, height / (2 * f[11] * depth))
+  }
+  const rest = sample(5.67), whisper = sample(8.11), high = sample(17.42), reach = sample(30.38)
+  return { rest, whisper, high, reach }
+}

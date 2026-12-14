@@ -220,15 +220,23 @@ fn nursery(eye:vec3f,d:vec3f,scale:vec3f,tint:vec3f,seed:f32,age:f32,pixel:f32,t
   return vec4f(color,1.0-through);
 }
 
+// Stagger each row independently, including when the shutter crosses
+// a row boundary. A full turn must end on an exact cell boundary.
+fn laneStar(uv:vec2f,turns:f32,seed:f32,radius:f32) -> vec3f {
+  let offset = fract(0.61803*floor(uv.y));
+  let x = fract(uv.x+offset/turns+0.5)-0.5;
+  return particles(vec2f(x*turns,uv.y),seed,radius);
+}
+
 // Through the gap in the disk, the sunlit layers turn edge-on.
 // Look outward across the far wall of each of the winding dust lanes.
-// Integer periods keep the star cells continuous at the back of a ring.
 fn rift(eye:vec3f,d:vec3f,age:f32,pixel:f32,texels:f32) -> vec4f {
   // Spherical shells are dense near the plane and meet the sky
   // above the clouds. Keep the polar cap clear of the azimuth seam.
   let span = dot(d,d);
   let b = dot(eye,d);
   let c = dot(eye,eye);
+  let advance = orbitCloud(tiltCloud(f.passage.xyz));
   var color = vec3f(0.0);
   var through = 1.0;
   for (var i=0;i<3;i++) {
@@ -263,14 +271,25 @@ fn rift(eye:vec3f,d:vec3f,age:f32,pixel:f32,texels:f32) -> vec4f {
     let radius = 0.677*grid*aperture;
     var point = vec3f(0.0);
     if (radius<0.29) {
-      // Roll each strand separately. Stagger neighboring rows and
-      // keep a full turn ending on an exact cell boundary.
       let angle = atan2(p.x,p.z);
-      let rollY = (1.27+1.1*j)*sin(angle*6.0+2.61*j);
-      let y = p.y*grid+rollY+7.72*j;
-      let offset = fract(0.61803*floor(y));
-      let x = fract(angle/TAU+offset/turns+0.5)-0.5;
-      point = particles(vec2f(x*turns,y),35.4+j,radius);
+      let phase = angle*6.0+2.61*j;
+      let roll = 1.27+1.1*j;
+      let uv = vec2f(angle/TAU,p.y*grid+roll*sin(phase)+7.72*j);
+      // Differentiate the intersection along the sphere and project
+      // its travel into the rolled cells. Leave slow points sharp.
+      let tangent = advance-d*(dot(p,advance)/facing)+cross(f.drift.xyz,p);
+      let spin = dot(tangent.xz,vec2f(p.z,-p.x))/dot(p.xz,p.xz);
+      let sweep = vec2f(spin/TAU,grid*tangent.y+6.0*roll*cos(phase)*spin);
+      let cells = vec2f(sweep.x*turns,sweep.y);
+      let travel2 = dot(cells,cells);
+      if (travel2<=radius*radius) {
+        point = laneStar(uv,turns,35.4+j,radius);
+      } else {
+        // Two-point quadrature over the excess motion. Preserve the
+        // energy and transverse width, even across the azimuth seam.
+        let delta = sweep*sqrt((1.0-radius*radius/travel2)/8.0);
+        point = 0.5*(laneStar(uv-delta,turns,35.4+j,radius)+laneStar(uv+delta,turns,35.4+j,radius));
+      }
     }
     let halo = mix(vec3f(1.0,0.071,0.056),vec3f(0.031,0.428,1.0),smoothstep(-0.16,0.17,air.x));
     let belt = p.y+0.22*p.x-0.158*p.z-0.92*air.w+0.82*air.z;

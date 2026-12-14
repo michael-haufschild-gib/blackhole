@@ -1,11 +1,10 @@
 // Keep just +X, -X, +Y or -Y when all rays land in that half.
-// A turn of 0.054 and axial shear of 0.079 together move a unit
-// ray by <= hypot(0.054,0.079) < 0.096 along either coordinate.
+// Allow for the sheet's own rotation of up to 0.054 radians.
 function halfSheet(frame: Float32Array, x: number, y: number) {
   const i = Number(Math.abs(frame[12]) < Math.abs(frame[13]))
   const center = frame[i+12]
   const spread = x*Math.abs(frame[i+4]) + y*Math.abs(frame[i+8])
-  if (Math.abs(center) <= spread + 0.097*Math.sqrt(1 + x*x + y*y)) return 0
+  if (Math.abs(center) <= spread + 0.055*Math.sqrt(1 + x*x + y*y)) return 0
   return 1 + 2*i + Number(center < 0)
 }
 
@@ -27,8 +26,8 @@ export function drawMotes(
   const spread = x * Math.abs(frame[6]) + y * Math.abs(frame[10]) + 1e-5
   const depth = Math.abs(center) - spread
   // At a side view, constrain only by the sphere. Else the most
-  // oblique corner also bounds the other rays. Drift adds <0.079.
-  const slope = depth > 0 ? Math.sqrt(Math.max(0, (1 + x*x + y*y) / (depth*depth) - 1)) + 0.08 : Infinity
+  // oblique corner also bounds the other rays. The rotation preserves length.
+  const slope = depth > 0 ? Math.sqrt(Math.max(0, (1 + x*x + y*y) / (depth*depth) - 1)) : Infinity
   for (let k = 0; k < 9; k++) {
     const r = Math.ceil(2.7 * Math.min(Math.sqrt(81 - k*k), (k+1) * slope) + 0.001)
     const count = (side ? 2 : 4)*r*r

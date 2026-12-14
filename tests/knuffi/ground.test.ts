@@ -1,5 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { Vault } from '../../src/render/vault.ts'
 import { Descent } from '../../src/flight/descent.ts'
 import { Palette, left, right } from '../../src/knuffi/joints.ts'
 import { animate } from '../../src/knuffi/pose.ts'
@@ -35,4 +36,27 @@ test('no splash in midair, both feet land together after the spin', () => {
   assert.equal(camera(20.625)[31], 0.125)
   assert.equal(camera(21)[31], 0)
   assert.equal(camera(refrain)[31], 0)
+})
+
+test('the two-foot landing sends one wave across the lake and the lighting follows the same take', () => {
+  const rig = new Palette(), vault = new Vault()
+  function read(seconds: number) {
+    const frame = camera(seconds)
+    const light = animate(rig, frame)[35]
+    const stage = vault.uniforms(frame)
+    assert.equal(light, stage[37], 'rim and halo out of sync at ' + seconds)
+    return stage.slice(36, 43)
+  }
+  const quieter = read(8.12)
+  const held = read(17.45)
+  assert.ok(quieter[0] < 0 && held[0] > 0.1)
+  assert.equal(read(20.495)[5], 0)
+  const start = read(20.625)
+  assert.ok(start[4] > 0 && start[4] < 1 && start[5] > 0.8)
+  const across = read(21.65)
+  assert.ok(across[4] > 3 && across[5] > 0 && across[5] < start[5])
+  assert.equal(read(23)[5], 0)
+  assert.deepEqual(read(20.625 + refrain), start)
+  assert.deepEqual(read(-0.6), new Float32Array(7))
+  assert.deepEqual(read(17.45), held)
 })

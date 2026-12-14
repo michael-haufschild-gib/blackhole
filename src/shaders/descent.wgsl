@@ -5,7 +5,7 @@ struct Orbit {
   beacon: vec4f,
 }
 struct Crown {
-  plane: vec4f, // depth, shear, rotation, sector angle
+  plane: vec4f, // depth, padding, rotation, sector angle
   bounds: vec4f, // signed slope limits in xy, base index in w
 }
 struct Blade {
@@ -24,10 +24,11 @@ struct Observer {
   vocals: vec4f,
   feet: vec4f,   // left foot and time since the right foot landed
   ground: vec4f, // negative visual time and right foot
-  passage: vec4f, // chamber motion or crystal steering
-  drift: vec4f,  // chamber position/clock or crystal eye, direct motes
+  passage: vec4f, // chamber, galaxy translation crystal steering or stage light
+  drift: vec4f,  // chamber, galaxy rotation crystal eye or landing wave, direct motes
   // After the gallery, rows 0–2 hold the galaxy camera. Row 3 holds
-  // crystal phase, crease width, then rear and forward shutter times.
+  // crystal phase, crease width, shutter and backlight. During the
+  // merger rows 4–8 hold the camera basis and binary positions.
   banks: array<vec4f,31>,
   rings: array<Orbit,5>,
   crowns: array<Crown,4>,
@@ -79,6 +80,9 @@ fn outside(d:vec3f,t:f32,r:f32) -> vec3f {
 // #include "vault.wgsl"
 // #include "meridian.wgsl"
 // #include "spiral.wgsl"
+// #include "merger/orbit.wgsl"
+// #include "merger/shock.wgsl"
+// #include "merger/focus.wgsl"
 // #include "crystal.wgsl"
 // #include "singularity.wgsl"
 
@@ -111,38 +115,46 @@ fn beacon(p:vec2f,t:f32) -> vec3f {
   return source+tide*fire*dust*glint;
 }
 
-fn inward(dir:vec3f,t:f32) -> vec4f {
-  let axis = moteDrift(t);
-  let d = normalize(vec3f(dir.xy-dir.z*axis,dir.z));
+fn inward(d:vec3f,t:f32) -> vec4f {
   var rgb = vec3f(0.0);
   var coast = 1.0;
   if (t<29.2) {
     // Falling through the wave front, its distant side opens first.
-    let seam = 1.97*(1.0-smoothstep(0.12,1.0,dir.z))+0.3*dir.x-0.29*dir.y;
+    let seam = 1.97*(1.0-smoothstep(0.12,1.0,d.z))+0.3*d.x-0.29*d.y;
     let fold = smoothstep(8.93,9.77,t-seam);
     let current = smoothstep(2.4,5.9,t)*(1.0-fold);
     let chamber = smoothstep(13.77,17.32,t);
     let glass = fold*(1.0-chamber);
     if (current>0.0) { rgb+=current*currents(d,t); }
     if (glass>0.0) { rgb+=glass*ribbons(d,t); }
-    coast = smoothstep(25.6,29.2,t+2.65*pow(max(0.0,dir.z),8.0));
+    coast = smoothstep(25.6,29.2,t+2.65*pow(max(0.0,d.z),8.0));
     let hall = chamber*(1.0-coast);
     if (hall>0.0) { rgb+=hall*vault(d,t); }
   }
-  let gem = smoothstep(57.1,64.1,t);
-  var cloud = 1.0-gem;
+  // The central pair emerges from a cavity in the last dust lane.
+  // Its receding boundary reaches the shoulder later, and the rear
+  // sky last. Only the advancing edge needs both fields.
+  let angle = dot(d,vec3f(0.351,0.683,-0.72));
+  let delay = 7.31*smoothstep(-0.984,0.739,angle);
+  let escape = smoothstep(226.28,229.69,f.entry.w-delay);
+  var cloud = 1.0-escape;
   if (coast>0.0 && t<43.01) {
     let water = meridian(d,t);
     rgb+=coast*water.rgb*(1.0-water.a);
     cloud = water.a;
   }
   if (t>34.5 && cloud>0.0) { rgb+=cloud*spiral(d,t); }
-  if (gem>0.0) {
+  if (escape>0.0) {
     let v = noise(vec3f(turn(d.xy,0.062*t),d.z)*0.45,0.0);
     let w = noise(d*1.34+v.xzy*0.129-t*0.023,0.0);
     let dust = exp2(clamp(7.1*v.y+4.1*w.x-6.5,-12.0,1.6));
     let color = mix(vec3f(0.54,0.14,0.036),vec3f(0.026,0.24,0.76),smoothstep(-0.1,0.12,w.w+v.z));
-    rgb+=gem*dust*color;
+    rgb+=escape*dust*color;
+  }
+  if (f.entry.w>224.0 && f.entry.w<271.0) {
+    let first = smoothstep(225.0,229.29,f.entry.w-delay);
+    let weight = first*(1.0-smoothstep(266.0,271.0,f.entry.w));
+    if (weight>0.0) { rgb = mix(rgb,merger(d,rgb),weight); }
   }
   let clouds = smoothstep(21.5,29.5,t)-0.86*smoothstep(39.7,43.1,t)-0.14*smoothstep(49.3,55.0,t);
   var glints = (smoothstep(3.4,7.4,t)-clouds)*(1.0-smoothstep(-9.8,-4.3,f.look.z));
@@ -230,7 +242,7 @@ fn birth(d:vec3f,t:f32) -> vec4f {
   if (arrival>0.0) { col = mix(col,vec4f(singularity(ray),0.0),arrival); }
   // The destination is already visible between the opening facets.
   // Both the chamber and its living occupant stay behind the petals.
-  if (t>56.5 && f.look.z< -1.8) {
+  if (f.entry.w>263.0 && f.entry.w<278.2) {
     let glass = crystal(vec3f(ray.xy,-ray.z),t);
     col = col*(1.0-glass.a)+vec4f(glass.rgb,0.0);
   }

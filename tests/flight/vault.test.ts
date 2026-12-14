@@ -2,11 +2,11 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { arc, dot, scaled, sum, type Vec } from '../../src/flight/geometry.ts'
 import { Descent } from '../../src/flight/descent.ts'
-import { Vault, crystalFloats, galaxyFloats, vaultFloats, vaultPrefix } from '../../src/render/vault.ts'
+import { Vault, crystalFloats, galaxyFloats, mergerFloats, vaultFloats, vaultPrefix } from '../../src/render/vault.ts'
 
 const rings = 36 + 8 + 31 * 4
 
-test('gallery, coast, galaxy and crowns extend the camera block for their full crossfades', () => {
+test('gallery, coast, galaxy, merger and opening extend the camera block for their full crossfades', () => {
   const vault = new Vault()
   // Revisit the first fade after the performance and after the bank
   // indices have rolled. No geometry can leak across resets or seeks.
@@ -27,14 +27,20 @@ test('gallery, coast, galaxy and crowns extend the camera block for their full c
     assert.equal(packed.length, vaultFloats)
     assert.equal(packed.byteLength, 4 * vaultFloats)
   }
-  const crystal = visit(236).slice()
-  for (const time of [220.01, 252, 274.87, 278.19]) {
+  const stars = visit(236).slice()
+  for (const time of [224.01, 236, 244, 252, 263]) {
+    const packed = visit(time)
+    assert.equal(packed.length, mergerFloats)
+    assert.ok(packed.byteLength < vault.byteLength)
+  }
+  const crystal = visit(268).slice()
+  for (const time of [263.01, 266, 268.7, 274.87, 278.19]) {
     const packed = visit(time)
     assert.equal(packed.length, crystalFloats)
     assert.equal(packed.byteLength, vault.byteLength)
   }
   const survey = visit(174)
-  assert.equal(visit(220), survey)
+  assert.equal(visit(224), survey)
   assert.equal(survey.length, galaxyFloats)
   const prefix = visit(55)
   for (const time of [278.21, 281, 55]) {
@@ -44,7 +50,8 @@ test('gallery, coast, galaxy and crowns extend the camera block for their full c
     assert.deepEqual(packed.subarray(36), new Float32Array(8))
   }
   assert.deepEqual(visit(66), first)
-  assert.deepEqual(visit(236), crystal)
+  assert.deepEqual(visit(268), crystal)
+  assert.deepEqual(visit(236), stars)
 })
 
 test('the mote path is explicit in every short or extended camera upload', () => {
@@ -151,12 +158,12 @@ test('the galaxy camera continues along its path through both transitions', () =
   const fall = new Descent([0, 0.26, 0.966])
   let previous: Float32Array | undefined
   const lengths = new Set<number>()
-  for (let k = 135 * 60; k <= 248 * 60; k++) {
+  for (let k = 135 * 60; k <= 237 * 60; k++) {
     fall.elapsed = k / 60
     const { frame } = fall.frame(1.6, 900, [0.35, 1.7])
     const data = vault.uniforms(frame)
     const t = -data[32]
-    if (t <= 34.5 || t >= 64.1) continue
+    if (t <= 34.5 || data[3] >= 237) continue
     lengths.add(data.length)
     const path = data.slice(vaultPrefix, galaxyFloats)
     for (const j of [4, 6, 8]) {
@@ -171,7 +178,7 @@ test('the galaxy camera continues along its path through both transitions', () =
     }
     previous = path
   }
-  assert.deepEqual([...lengths], [vaultFloats, galaxyFloats, crystalFloats])
+  assert.deepEqual([...lengths], [vaultFloats, galaxyFloats, mergerFloats])
 })
 
 function cross([x, y, z]: Vec, [u, v, w]: Vec): Vec {
@@ -191,7 +198,7 @@ function checkTips(data: Float32Array, crown: number, k: number, heading: number
   assert.ok(data[crown+4] <= low && high <= data[crown+5])
   for (const axis of [u, v, w]) for (const side of [-1, 1]) {
     const [x, y, z] = sum(center, scaled(axis, side))
-    const radial = x + data[crown+1] * z
+    const radial = x
     const slope = z * Math.abs(z) / (radial*radial + y*y)
     assert.ok(slope >= low && slope <= high, 'clipped tip at ' + data[3])
     const angle = arc(Math.atan2(y, radial) - heading)
@@ -220,13 +227,44 @@ function checkCrown(data: Float32Array, i: number, base: number) {
 test('both halves of the opening stay inside the acceleration bounds as the eye passes', () => {
   const fall = new Descent([0, 0.26, 0.966])
   const vault = new Vault()
-  for (let k = 1; k < 582; k++) {
-    fall.elapsed = 220 + k/10
+  for (let k = 1; k < 912; k++) {
+    fall.elapsed = 263 + k/60
     const { frame } = fall.frame(1.6, 900, [0.35, 1.7])
     const data = vault.uniforms(frame)
     assert.ok(data.every(Number.isFinite))
     let base = 0
     for (let i = 0; i < 4; i++) base = checkCrown(data, i, base)
     assert.equal(vaultFloats + 32 + 16*base, data.length)
+  }
+})
+
+// Transform both the local position and a point fixed relative to
+// that eye. Their difference isolates the rotational part of the shutter.
+function throughGalaxy(d: Float32Array, p: Vec): Vec {
+  const [x,y,z,,u,v,a,b,c,s] = d.subarray(vaultPrefix, vaultPrefix + 10)
+  const i = p[0] + x, j = p[1] + y, k = p[2] + z
+  const right = i*u - j*v, up = i*v + j*u
+  const back = up*b + k*a
+  return [right*c - back*s, up*a - k*b, right*s + back*c]
+}
+
+test('the shutter follows the projected star field as the orbit turns and accelerates', () => {
+  const vault = new Vault()
+  const camera = new Descent([0, 0.26, 0.966])
+  function view(seconds: number) {
+    camera.elapsed = seconds
+    return vault.uniforms(camera.frame(1.6, 900, [0.35, 1.7]).frame)
+  }
+  for (const t of [201, 209, 217.8, 220, 222, 227.5, 231.875, 232.375]) {
+    const now = view(t).slice(), next = view(t + 1/60)
+    const delta = Array.from(now.slice(36, 39)) as Vec
+    const spin = Array.from(now.slice(40, 43)) as Vec
+    for (const p of [[0.4,0.8,1.2], [3,1,-2], [-1,-0.9,3]] as Vec[]) {
+      const n = cross(spin, throughGalaxy(now, p))
+      const estimate = sum(throughGalaxy(now, sum(p, delta)), n)
+      const expected = throughGalaxy(next, p)
+      const error = sum(estimate, scaled(expected, -1))
+      assert.ok(Math.sqrt(dot(error, error)) < 0.0001, 'incorrect exposure at ' + t)
+    }
   }
 })

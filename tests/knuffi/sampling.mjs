@@ -5,6 +5,7 @@ import { ARRIVAL, Descent } from '../../src/flight/descent.ts'
 import { head, left, mic, Palette, right } from '../../src/knuffi/joints.ts'
 import { animate } from '../../src/knuffi/pose.ts'
 import { entrance } from '../../src/music/voice.ts'
+import { performanceLight } from './water.mjs'
 
 function camera(f, width, height) {
   const p = new Palette()
@@ -55,6 +56,27 @@ function wink(canvas, engine, ctx) {
   return (line(-0.105) + line(0.105)) * 0.5 - line(0)
 }
 
+// At the very first instant the actor is drawn, the view through
+// his silhouette must still match the light behind him. Freeze the
+// camera and the stage to isolate coverage from travel.
+function emergence(canvas, engine, ctx) {
+  const { width, height } = canvas
+  const d = new Descent([0, 0.26, 0.966])
+  d.elapsed = entrance - 7.3
+  const { frame } = d.frame(width / height, height, [0.35, 1.7])
+  const { x, y, w, h } = camera(frame, width, height)(head, [0, 0.32, 0], 0.62, 0.48)
+  function image(light) {
+    frame[19] = light
+    engine.descend(frame)
+    ctx.drawImage(canvas, 0, 0)
+    return ctx.getImageData(x, y, w, h).data
+  }
+  const first = image(0.0001), empty = image(0)
+  let delta = 0
+  for (let i = 1; i < empty.length; i += 4) delta += Math.abs(first[i] - empty[i])
+  return delta / (w * h)
+}
+
 function measure({ samples }) {
   let variation = 0, change = 0, peak = 0
   for (let i = 1; i < samples.length; i++) {
@@ -67,6 +89,32 @@ function measure({ samples }) {
     }
   }
   return { peak, variation, shimmer: change / Math.max(1, variation) }
+}
+
+// Slide a 1/120 s shutter over the tips on the quick consonants
+// and over the moving microphone in the turn. Compare the same
+// pixels throughout each exposure, excluding monotone motion.
+function reversals([a, b, c]) {
+  let count = 0
+  for (let i = 1; i < a.length; i += 4) {
+    if (b[i] > Math.max(a[i], c[i]) + 14 || b[i] < Math.min(a[i], c[i]) - 14) count++
+  }
+  return count * 4 / a.length
+}
+
+function action(canvas, engine, ctx, t, feature) {
+  const { width, height } = canvas
+  const shot = new Descent([0, 0.26, 0.966])
+  function frame(sub) {
+    shot.elapsed = entrance + t + sub / 240
+    return shot.frame(width / height, height, [0.35, 1.7]).frame
+  }
+  const { x, y, w, h } = regions(camera(frame(0), width, height))[feature]
+  return reversals([-1, 0, 1].map(sub => {
+    engine.descend(frame(sub))
+    ctx.drawImage(canvas, 0, 0)
+    return ctx.getImageData(x, y, w, h).data
+  }))
 }
 
 export function sampling(canvas, engine) {
@@ -91,10 +139,19 @@ export function sampling(canvas, engine) {
   return {
     whiskers: measure(areas.whiskers), fur: measure(areas.fur),
     grille: measure(areas.grille), arc: wink(canvas, engine, ctx),
+    onset: emergence(canvas, engine, ctx),
+    ring: performanceLight(canvas, engine, ctx),
+    breath: Math.max(...[0.771, 31.77].map(t => action(canvas, engine, ctx, t, 'whiskers'))),
+    spin: Math.max(...[19.66, 20.37].map(t => action(canvas, engine, ctx, t, 'grille'))),
   }
 }
 
-export function verifySampling({ whiskers, fur, grille, arc }) {
+export function verifySampling({ whiskers, fur, grille, arc, onset, breath, spin, ring }) {
+  const lift = Math.min(ring.high, ring.reach) - ring.rest
+  if (lift < 0.1 || ring.rest - ring.whisper < 0.055) throw Error('Unresponsive halo ' + JSON.stringify(ring))
+  if (breath > 0.022) throw Error('Whisker strobe ' + breath)
+  if (spin > 0.075) throw Error('Grille strobe ' + spin)
+  if (!(onset < 2)) throw Error('Singer blocked the light on entry ' + onset)
   if (arc < 0.093) throw Error('Closed eye lost its smile')
   if (whiskers.variation < 1500 || whiskers.shimmer > 0.9) throw Error('Unstable or missing whiskers')
   if (fur.variation < 15000 || fur.shimmer > 1.1) throw Error('Unstable or missing fur')

@@ -11,11 +11,11 @@ const COAST = 7.5;
 const INLET = HARBOR.xz*COAST;
 
 fn passageEye(t:f32) -> vec3f {
-  // Cross the channel on a fast, low slalom. Measure progress in
+  // Trace one long bend in the channel. Measure progress in
   // elapsed seconds while the sky follows the longer musical cue.
   let s = f.entry.w-100.0;
-  let skim = vec3f(2.76*sin(0.37*s-4.17)+0.58*sin(0.817*s+0.68),
-    0.89+0.24*cos(0.684*s)+0.17*sin(0.317*s)+3.55*(1.0-smoothstep(23.0,30.0,t)),
+  let skim = vec3f(2.51*sin(0.137*s-1.04),
+    0.97+0.26*cos(0.218*s)+3.55*(1.0-smoothstep(23.0,30.0,t)),
     2.32+6.87*s+3.52*sin(0.283*s))/COAST;
   // Climb between the headlands and meet the original sightline
   // through the gate. The galaxy uses this same eye for the handoff.
@@ -183,9 +183,17 @@ fn shores(eye:vec3f,d:vec3f,origin:vec3f,dir:vec3f,t:f32,pixel:vec2f,tide:vec3f,
     // Only the near banks extend past the edge of the portal.
     if (reach>=90.0 || z>=61.5*COAST) { continue; }
     let y = max(0.0,start.y+reach*ray.y);
+    // The outer reefs lift a pair of long breakers out of the tide.
+    // Four crests apart, they reach the left and right windows on
+    // beats 144 and 152. Leave the inner ledge and channel clear.
+    let radius = length(vec2f(side*bank,z)-INLET);
+    let water = 0.308*radius+tide.x;
+    let front = (water+TAU*(2.0+i+2.0*side))*0.044;
+    let surge = tide.y*min(1.0,i)*(1.0-smoothstep(0.02,1.0,abs(front)));
+    let lift = i*i*surge;
     let uv = vec3f(0.0097*z,0.25*i,0.143*side-0.005*t);
     let width = select(pixel.y,pixel.x,direct)*reach/angle;
-    let footprint = length(vec2f(width,0.0075*tide.z));
+    let footprint = length(vec2f(width,0.0075*tide.z))*(1.0+0.19*lift);
     let lod = clamp(log2(0.091+length(vec2f(width,tide.z/41.0))*8.71),0.0,5.0);
     let coarse = noise(uv,0.0);
     let rays = noise(vec3f(0.061*z,0.043*i,0.07*side)+0.016*coarse.xyz,lod);
@@ -195,7 +203,8 @@ fn shores(eye:vec3f,d:vec3f,origin:vec3f,dir:vec3f,t:f32,pixel:vec2f,tide:vec3f,
     let shape = (1.78+1.51*i)*peaks*peaks;
     let flute = exp2(clamp(5.1*striae.w-1.47,-4.2,0.76));
     let shelf = (17.0+7.0*i)*smoothstep(245.0,430.0,z);
-    let h = shelf*crest+shape*(0.74+0.17*flute+0.32*max(0.0,rays.w));
+    let breaker = lift*(3.89+1.78*crest+1.39*coarse.x);
+    let h = breaker+shelf*crest+shape*(0.74+0.17*flute+0.32*max(0.0,rays.w));
     let above = y-h;
     let ridge = seam(above,0.014+0.019*i,0.77*footprint);
     let stone = smoothstep(-0.033-footprint,0.045+footprint,-above);
@@ -203,18 +212,21 @@ fn shores(eye:vec3f,d:vec3f,origin:vec3f,dir:vec3f,t:f32,pixel:vec2f,tide:vec3f,
     let light = exp2(-1.66*abs(above)-0.54*max(0.0,above));
     let vapor = exp2(-0.52*y);
     let body = vec3f(0.0017,0.005,0.023)*(0.22+i+0.026*reach);
-    let tint = mix(FOAM,DAWN,smoothstep(0.091,0.26,coarse.w+coarse.x));
+    // Sunlight through the back of each wave turns the rim gold
+    // as we clear it. The mirror sees the same face through the swell.
+    let amber = smoothstep(0.091,0.26,coarse.w+coarse.x);
+    let tint = mix(FOAM,DAWN,mix(amber,smoothstep(-0.04,0.48,-front),surge));
     let flash = 0.017*exp2(-29.0*y)+0.007*exp2(-0.34*y);
     let filament = seam(above+0.24*shape,0.017,footprint);
     let glints = seam(above-0.24*shape,0.043,footprint)*flute;
     let luster = 0.067*light+0.26*filament*stone+0.13*glints;
     let streaks = tint*(flash+luster)*(0.09+fuel*flute);
     // The surge lingers higher up the cliffs as a curtain of light.
-    let radius = length(vec2f(side*bank,z)-INLET);
-    let phase = 0.308*radius+tide.x+0.31*y+0.38*coarse.w;
+    let phase = water+0.31*y+0.38*coarse.w;
     let pulse = tide.y*exp2(-5.7*(1.0-cos(phase))-0.43*max(0.0,above));
     let veil = pulse*smoothstep(-0.6,0.27,above)*(0.021+0.145*flute);
-    let aurora = mix(FOAM,tint,0.58)*veil*(0.48+1.62*fuel/(2.3+fuel));
+    let spray = surge*exp2(-0.39*abs(above))*(0.047+0.094*flute);
+    let aurora = (mix(FOAM,tint,0.58)*veil+tint*spray)*(0.48+1.62*fuel/(2.3+fuel));
     let colorRise = streaks+tint*(ridge*(0.083+0.17*fuel)+0.014*vapor)+aurora;
     let coverage = (1.0-smoothstep(26.0,90.0,reach))*(1.0-smoothstep(48.0*COAST,61.5*COAST,z));
     color = mix(color,body,coverage*stone)+coverage*colorRise;
@@ -416,7 +428,10 @@ fn meridian(dir:vec3f,t:f32) -> vec4f {
     // A pair of bright menisci ride out on each crest, split by a
     // trough of dark water. Their energy spreads over fast glints.
     let angle = sin(phase);
-    let band = 0.012+0.238*px+0.0039*speed;
+    // The flight crosses each approaching crest at nearly the sum
+    // of their speeds. Spread the narrow lips over the shutter as
+    // well as their footprint on the water.
+    let band = 0.012+0.238*px+0.0086*(speed+2.86);
     let breakUp = 0.324*grain.y+0.316*line.z+0.397*front.z+0.23*wave.w;
     let edge = seam(angle+breakUp,0.0116,band);
     let echo = seam(angle-0.137+breakUp,0.016,band);
@@ -438,7 +453,10 @@ fn meridian(dir:vec3f,t:f32) -> vec4f {
   let gaze = normalize(mix(d,ray,glass));
   let skyFocus = HARBOR-mix(eye,origin,glass);
   let orbitTime = f.drift.z;
-  var sky = daybreak(gaze,skyFocus,orbitTime,mix(pixel,blur,glass));
+  // A small change in the surface normal sweeps a much wider
+  // patch of reflected storm across the pixel.
+  let cone = pixel+glass*(blur-pixel)*3.25;
+  var sky = daybreak(gaze,skyFocus,orbitTime,cone);
   // The gate is nearer than the far shore. The eye can see the
   // lower ring directly below the horizon, then in the mirror.
   sky += solarGate(d,toLight,t,pixel)/tint;

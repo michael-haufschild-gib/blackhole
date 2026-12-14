@@ -28,6 +28,29 @@ test('cold driver stalls count toward darkness without skipping first light', ()
   assert.equal(dive.step(0.533, 1, true), FLIGHT_STEP, 'fast-forwarded visible motion')
 })
 
+test('a 4× frame cannot run past a pending crossing and then reverse', () => {
+  const dive = inward()
+  dive.elapsed = 2.999
+  for (let tick = 0; tick < 3; tick++) {
+    const step = dive.step(FLIGHT_STEP, 4, false)
+    assert.ok(step >= 0)
+    dive.update(step, still)
+    assert.ok(dive.elapsed <= CROSSING, 'crossed while waiting for the interior')
+  }
+  assert.equal(dive.elapsed, CROSSING)
+  assert.ok(dive.step(1 / 60, 4, true) > 0)
+})
+
+test('returning to the dark stage clears the previous performance', () => {
+  const played = inward()
+  played.elapsed = entrance + 0.08
+  const sung = played.frame(1.6, 900, look).frame
+  assert.ok(sung[26] > 0)
+  const fresh = inward()
+  played.elapsed = fresh.elapsed = entrance - 8
+  assert.deepEqual(played.frame(1.6, 900, look).frame, fresh.frame(1.6, 900, look).frame)
+})
+
 function project(f: Float32Array, x: number, y: number, z: number) {
   const p = [f[20]+x, f[21]+y, f[22]+z]
   const along = (i: number) => p[0]*f[i] + p[1]*f[i+1] + p[2]*f[i+2]
@@ -161,5 +184,63 @@ test('leaning around Mr Knuffi reveals parallax without escaping or losing him',
     assert.ok(d.arrived && !d.steerable)
     assert.equal(d.rate(0.1), 1)
     assert.equal(d.rate(2), 1)
+    assert.equal(d.rate(4), 1)
   }
+})
+
+test('a glance back or up resolves on the first syllable, even on a phone', () => {
+  for (const [yaw, pitch] of [[0, 0], [-1.86, 1.35], [Math.PI, 0], [Math.PI - 0.03, -1.1]]) {
+    const d = inward()
+    d.drag(yaw, pitch)
+    d.update(REFOCUS - 0.1, still)
+    d.update(0.1, still)
+    for (let i = 0; i < 120; i++) d.update(1/60, still)
+    for (const aspect of [0.43, 1.6, 2.33]) {
+      const f = d.frame(aspect, 900, look).frame
+      const [x, y, depth] = project(f, 0, 1.46, 0)
+      assert.ok(depth > 0 && Math.hypot(x, y) < 0.015, 'missed the downbeat ' + [x, y])
+    }
+  }
+})
+
+test('the greeting reads during the wave and the first sung attack', () => {
+  const d = inward()
+  for (const aspect of [0.43, 1, 1.6, 2.33]) {
+    const fill = (i: number) => {
+      d.elapsed = entrance + i / 60
+      const f = d.frame(aspect, 900, look).frame
+      const ear = project(f, 0, 2.83, 0)
+      const toe = project(f, 0, 0, 0)
+      return 0.5 * (ear[1] - toe[1]) / Math.min(1, aspect)
+    }
+    const wave = fill(-60), note = fill(0)
+    assert.ok(wave > 0.3 && wave < 0.53, 'missed the wave ' + wave)
+    assert.ok(note > 0.46 && note < 0.72, 'singer too distant ' + note)
+    let last = fill(-360)
+    for (let i = -359; i <= 120; i++) {
+      const next = fill(i)
+      assert.ok(next > last && next - last < 0.005, 'camera kick at ' + i / 60)
+      last = next
+    }
+  }
+})
+
+// A roll can be gentle at every step and still keep rocking from
+// side to side. Limit the total turn as well as the peak rate.
+test('the drop and low pass use long banks without rocking between them', () => {
+  const d = inward()
+  let prior = 0, distance = 0, speed = 0, peak = 0
+  for (let tick = FIRST_LIGHT * 60; tick <= 144 * 60; tick++) {
+    d.elapsed = tick / 60
+    const { frame } = d.frame(1.6, 900, look)
+    const roll = Math.atan2(frame[5], frame[4])
+    const step = Math.abs(roll - prior)
+    speed = Math.max(speed, step * 60)
+    peak = Math.max(peak, Math.abs(roll))
+    distance += step
+    prior = roll
+  }
+  assert.ok(distance < 0.88, 'repeated course reversals, total roll ' + distance)
+  assert.ok(speed < 0.027, 'sudden change of bank at ' + speed + ' radians per second')
+  assert.ok(peak > 0.075, 'lost the long bank')
 })

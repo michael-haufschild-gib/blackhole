@@ -20,7 +20,7 @@ struct Singer {
   origin: vec4f,      // feet in camera-relative world coordinates, yaw
   voice: vec4f,       // aperture, vowel width, accent, beat
   steps: vec4f,
-  flags: vec4f,       // X is 1 on the RGBA8 path
+  flags: vec4f,       // RGBA8 marker, opening and closing pressure, ring light
   joints: array<Joint,26>,
 }
 @group(0) @binding(0) var<uniform> f: Singer;
@@ -84,7 +84,9 @@ fn slope(j:Joint, g:vec3f, n:vec3f, ray:vec3f) -> vec2f {
 fn footprint(g:vec2f, velocity:vec2f) -> f32 {
   let pixel = dot(g,g);
   let travel = dot(g,velocity);
-  return sqrt(pixel+min(4.5*pixel,0.836*travel*travel));
+  // During the turn one pixel can travel several wire pitches.
+  // Only the component across this family of wires smears its detail.
+  return sqrt(pixel+1.26*travel*travel);
 }
 
 fn nickel(j:Joint, local:vec3f, n:vec3f, point:vec3f, px:f32, velocity:vec2f, isGrille:bool) -> vec3f {
@@ -159,10 +161,15 @@ fn contour(j:Joint, kind:u32, n:vec3f, profile:vec3f, eye:vec3f, pad:f32) -> vec
     p = vec4f(p.x,bend*(p.yz-pivot)+pivot,1.0);
     n = vec3f(n.x,bend*n.yz);
   }
+  var end = p;
   if (surface.w==8.0) {
-    // Only the whisker tips flex with the breath.
-    let flutter = sin(f.light.z*12.56637+3.1*p.x-4.0*p.y);
-    p.y += p.x*p.x*(0.064*f.voice.x+0.035*flutter-0.031);
+    // The displaced air moves the tips more slowly than the
+    // plosive that sets them in motion. Track both shutter endpoints.
+    let phase = f.light.z*12.56637+3.1*p.x-4.0*p.y;
+    let flutter = sin(vec2f(phase,phase+0.10471976));
+    let flex = p.x*p.x*(0.083*f.flags.yz+0.035*flutter-0.031);
+    p.y += flex.x;
+    end.y += flex.y;
   }
   let model = vec3f(dot(j.x,p),dot(j.y,p),dot(j.z,p));
   let normal = normalize(vec3f(dot(j.nx.xyz,n),dot(j.ny.xyz,n),dot(j.nz.xyz,n)));
@@ -172,7 +179,7 @@ fn contour(j:Joint, kind:u32, n:vec3f, profile:vec3f, eye:vec3f, pad:f32) -> vec
   let px = 2.0*max(0.25,depth)*f.up.w/f.front.w;
   // Integrate each feature along its own projected motion. A long
   // whisker sweeps a different distance than its attachment point.
-  let after = f.origin.xyz+vec3f(dot(j.endX,p),dot(j.endY,p),dot(j.endZ,p));
+  let after = f.origin.xyz+vec3f(dot(j.endX,end),dot(j.endY,end),dot(j.endZ,end));
   let next = vec2f(dot(f.right.xyz,after),dot(f.up.xyz,after));
   let velocity = (next*(depth/max(0.25,dot(f.front.xyz,after)))-image)/px;
   if (bristle.w!=0.0) {
@@ -186,7 +193,8 @@ fn contour(j:Joint, kind:u32, n:vec3f, profile:vec3f, eye:vec3f, pad:f32) -> vec
     let radius = abs(bristle.w)*0.0127/px;
     let across = vec2f(-axis.y,axis.x)/span;
     let drift = dot(across,velocity);
-    let width = sqrt(0.644+min(2.3,0.65*drift*drift));
+    let limit = select(4.6,26.0,surface.w==8.0);
+    let width = sqrt(0.644+min(limit,0.89*drift*drift));
     let edge = sign(bristle.w)*(radius+width);
     image += across*(edge*px);
     // Normalize both edges in units of the filter radius. Both sides
@@ -200,7 +208,9 @@ fn contour(j:Joint, kind:u32, n:vec3f, profile:vec3f, eye:vec3f, pad:f32) -> vec
   if (inset(u32(surface.w))) {
     let radial = vec2f(dot(f.right.xyz,normal),dot(f.up.xyz,normal));
     let drift = dot(radial,velocity);
-    let pad = px*sqrt(0.645+min(2.2,0.494*drift*drift));
+    // Thin features cross several pixels when he spins. A broader
+    // footprint resolves a moving brow without blurring the still one.
+    let pad = px*sqrt(0.645+min(14.7,0.653*drift*drift));
     let edge = contour(j,u32(surface.w),n,bristle.xyz,-point,pad);
     image += radial*pad;
     detail = edge.xyz;
@@ -231,7 +241,7 @@ fn nap(p:vec3f, px:f32) -> f32 {
   let values = mix(hash4(k),hash4(k+213.0),u.z);
   let y = mix(values.xy,values.zw,u.y);
   let fiber = mix(y.x,y.y,u.x)-0.5;
-  return 0.918+0.598*fiber*(1.0-smoothstep(0.005,0.014,px));
+  return 0.918+0.67*fiber*(1.0-smoothstep(0.005,0.014,px));
 }
 
 // Light from the converging rings alternates between copper and cyan.
@@ -240,7 +250,7 @@ fn backlight(n:vec3f) -> vec3f {
   let copper = vec3f(3.54,0.59,0.16);
   let cyan = vec3f(0.108,1.46,3.51);
   let rim = mix(copper,cyan,smoothstep(-0.62,0.51,n.x+travel));
-  return rim*(0.86+0.14*f.voice.w+0.1*f.voice.z);
+  return rim*(0.86+0.14*f.voice.w+0.08*f.voice.z+0.84*f.flags.w);
 }
 
 fn softLight(mask:vec2f, n:vec3f) -> vec3f {
@@ -361,5 +371,8 @@ fn shade(p:Surface, n:vec3f, v:vec3f) -> vec3f {
     let area = smoothstep(-1.0,1.0,r-d)-smoothstep(-1.0,1.0,-r-d);
     coverage = area*smoothstep(0.0,0.31,p.local.z);
   }
-  return vec4f(select(energy,ldr,f.flags.x>0.5),1.0)*coverage;
+  // Fade premultiplied coverage as well as light. A fully opaque,
+  // still unlit face would punch a dark hole through the first glow.
+  let opacity = coverage*smoothstep(0.0,0.32,emergence);
+  return vec4f(select(energy,ldr,f.flags.x>0.5),1.0)*opacity;
 }

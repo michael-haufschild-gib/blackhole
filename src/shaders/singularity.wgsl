@@ -61,25 +61,40 @@ fn eddies(spin:vec2f,b:f32,px:f32) -> vec2f {
   return vec2f(heat*outer,stream*(0.146+0.59*heat));
 }
 
-// Grazing light makes a thin photon ring inside a broader arc of
-// differentially rotating plasma. Spread the flux over a pixel when
-// the destination is still far away.
+// The same critical radius shapes the photon ring, dark disk,
+// lensed background and the reflection seen in the lake.
+fn photonRadius() -> f32 {
+  return 1.845+f.passage.x;
+}
+
 fn halo(p:vec2f,phase:f32,px:f32) -> vec3f {
   let r = max(1e-5,length(p));
   let coord = p/r;
   let spin = turn(coord,phase*3.0);
-  let b = r-1.845;
+  let b = r-photonRadius();
   let gas = eddies(spin,b,px);
-  let width = 0.007+px*0.47;
+  // Spread the flux over a pixel at a distance. The thin line
+  // broadens into an arc on the sustained notes.
+  let width = 0.007+px*0.47+0.006*max(0.0,f.passage.y);
   let inner = exp2(-abs(b)/width)*(0.064/width);
   let plasma = (0.55+0.58*coord.y)*gas.y;
   let rim = exp2(-4.2*abs(b));
-  let pulse = 0.86+0.14*f.vocals.w+0.1*f.vocals.z;
-  let tint = palette(coord.x+0.32*sin(2.0*phase));
-  let color = mix(tint,IVORY,0.22+0.13*coord.y);
+  let pulse = 0.86+0.14*f.vocals.w+0.08*f.vocals.z;
+  let tint = palette(coord.x+0.32*sin(2.0*phase)+0.52*f.passage.w);
+  let bright = max(f.passage.y,0.0);
+  let color = mix(tint,IVORY,0.22+0.13*coord.y+0.17*bright);
   let edge = color*(inner+gas.x+0.14*rim);
   let air = tint*(plasma+0.23*rim+0.024*exp2(-0.7*abs(b)));
-  var light = pulse*(edge+air);
+  var light = pulse*(edge+air)*(1.0+0.91*f.passage.y);
+  if (bright>0.0) {
+    // A fainter return separates from the primary at the top
+    // of the phrase, then falls back into the main ring.
+    let caustic = abs(b-0.112-0.21*bright*(0.57+0.43*spin.y));
+    let width2 = 0.012+px+0.022*bright;
+    let trailing = exp2(-caustic/width2)*0.024/width2;
+    let focus = 0.32+1.48*spin.x*spin.x;
+    light += bright*focus*(color*trailing+0.89*air+0.13*rim*IVORY);
+  }
   if (f.look.z< -0.19 && b>0.0) { light+=undertow(coord,spin,b,px); }
   return light;
 }
@@ -219,10 +234,22 @@ fn reflection(p:vec3f,ray:vec3f,axis:vec3f) -> vec3f {
   let range = dot(vec3f(0.0,1.46,0.0)-p,axis)/max(0.055,dot(ray,axis));
   if (range<= -0.51) { return vec3f(0.0); }
   let point = p+ray*range-vec3f(0.0,1.46,0.0);
-  let crest = length(point)-1.845;
+  let crest = length(point)-photonRadius();
   let shine = 0.58*exp2(-22.0*abs(crest))+0.16*exp2(-3.9*abs(crest));
-  let tint = palette(point.x*0.64);
-  return tint*shine*smoothstep(-0.51,0.11,range);
+  let tint = palette(point.x*0.64+0.52*f.passage.w);
+  return tint*shine*(1.0+0.91*f.passage.y)*smoothstep(-0.51,0.11,range);
+}
+
+// Both feet land together after the spin. A single expanding wave
+// carries that impulse out across the lake, curling the reflection.
+fn swell(r:f32,grain:f32,px:f32) -> vec2f {
+  if (f.drift.y<=0.0) { return vec2f(0.0); }
+  let d = r-f.drift.x+0.092*grain;
+  let width = 0.033+0.014*r+px;
+  let front = exp2(-abs(d)/width);
+  let wake = exp2(-abs(d+0.243)/width);
+  let force = f.drift.y*(0.084/width)/(1.0+0.41*r);
+  return force*vec2f(front-0.78*wake,front+0.32*wake);
 }
 
 // The last debris has spread into a shallow mirrored disk. A scuff
@@ -235,27 +262,30 @@ fn water(p:vec2f,ray:vec3f,axis:vec3f,phase:f32,px:f32) -> vec3f {
   let foam = noise(vec3f(0.196*turn(dir,phase)+0.075*grain.xy,1.817*r+0.16*grain.x),lod);
   let skin = exp2(clamp(4.7*grain.z+3.12*foam.w,-5.0,3.4));
   let q = turn(p,f.stage.w);
+  let pixel = 0.56*px/max(0.058,abs(ray.y));
+  let wave = swell(r,foam.y,pixel);
   var ripple = 0.0;
   var contact = 1.0;
   if (r<3.05) {
-    let pixel = 0.56*px/max(0.058,abs(ray.y));
     let left = landing(q,f.feet.xyz,-1.0,fract(f.look.z+0.5),foam.y,pixel);
     let right = landing(q,f.ground.yzw,1.0,f.feet.w,foam.y,pixel);
     ripple = (left.y+right.y)*smoothstep(-0.62,0.0,f.look.z)*(1.0-smoothstep(2.5,3.05,r));
     contact = (1.0-0.955*min(1.0,left.x+right.x))*(1.0-0.84*exp2(-2.9*r*r));
   }
   let slope = (0.053*grain.xy+0.108*foam.wz)*(0.43+0.58*smoothstep(0.18,1.47,r));
-  let normal = normalize(vec3f(slope.x,1.0,slope.y));
+  let surface = slope+0.17*wave.x*dir;
+  let normal = normalize(vec3f(surface.x,1.0,surface.y));
   let bounce = reflect(ray,normal);
   let mirror = reflection(vec3f(p.x,0.0,p.y),bounce,axis);
   let high = exp2(-0.91*abs(r-1.45));
-  let tint = palette(p.x+0.19*grain.y);
+  let tint = palette(p.x+0.19*grain.y+0.31*f.passage.w);
   let glow = 0.048*high+0.13*exp2(-39.0*abs(r-1.38));
-  let pool = mix(vec3f(0.36,0.084,0.159),tint,0.79)*(0.036+glow*(0.31+skin));
+  let pool = mix(vec3f(0.36,0.084,0.159),tint,0.79)*(0.036+glow*(0.31+skin))*(1.0+f.passage.y);
+  let wash = wave.y*(0.65*IVORY+1.33*tint)*(0.22+0.98*skin);
   let image = reflectedSinger(q,bounce,-ray.y,foam.x,px,r);
   let shadow = contact*(pool+mirror*(0.79+foam.y));
   let reflection = image*mix(0.34,0.94,contact);
-  return shadow+reflection+ripple*IVORY*(0.49+0.14*skin);
+  return shadow+reflection+wash+ripple*IVORY*(0.49+0.14*skin);
 }
 
 fn singularity(ray:vec3f) -> vec3f {
@@ -288,10 +318,10 @@ fn stageSky(ray:vec3f,axis:vec3f,distance:f32,phase:f32,px:f32) -> vec3f {
   let p = vec2f(dot(ray,right),dot(ray,up))*distance/max(0.055,forward);
   let r = length(p);
   let cone = smoothstep(0.09,0.76,forward);
-  let curve = min(1.73,3.4/max(0.091,r*distance))*cone;
+  let curve = min(1.73,photonRadius()*photonRadius()/max(0.091,r*distance))*cone;
   let bend = normalize(ray-axis*forward+vec3f(1e-6));
   let warped = normalize(ray-bend*curve);
-  let shadow = (1.0-smoothstep(1.775,1.902,r))*cone;
+  let shadow = (1.0-smoothstep(-0.07,0.057,r-photonRadius()))*cone;
   var energy = heavens(warped,phase)*(1.0-0.92*shadow);
   if (cone>0.0 && r<14.0) {
     energy += cone*halo(p,phase,px)*(1.0-smoothstep(7.1,14.0,r));

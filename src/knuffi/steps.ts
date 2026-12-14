@@ -3,12 +3,13 @@ import { clamp, smooth, type Vec } from '../flight/geometry.ts'
 const { sin, cos, PI, max } = Math
 
 export const sole = 0.105
+export const landing = 41 / 2
 
 // On beat 40 the singer is turning in midair. The right foot has
 // no contact until it lands with the left half a second later.
 export function rightImpact(seconds: number) {
   if (seconds < 0) return 1
-  if (seconds >= 20 && seconds < 21) return seconds < 20.5 ? 1 : seconds - 20.5
+  if (seconds >= 20 && seconds < 21) return seconds < landing ? 1 : seconds - landing
   return seconds % 1
 }
 
@@ -17,7 +18,7 @@ export function rightImpact(seconds: number) {
 export function steps(seconds: number) {
   const beat = seconds * 2
   const groove = smooth(clamp(1 + seconds / 0.84, 0, 1))
-  const time = clamp((beat - 39) * 0.5, 0, 1)
+  const time = clamp(seconds - (landing - 1), 0, 1)
   const leap = 4 * time * (1 - time)
   const turn = 2 * PI * smooth(clamp((time - 0.07) / 0.86, 0, 1))
   const lift = sin(PI * beat) * groove

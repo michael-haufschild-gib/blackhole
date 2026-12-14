@@ -1,11 +1,3 @@
-// Parallel planes in the freely falling frame. The same shear and
-// rotation project the quads and reconstruct the rays between them.
-fn moteDrift(t:f32) -> vec2f {
-  let drift = vec2f(0.065*sin(t*0.93),0.044*sin(t*0.78));
-  let shore = 0.23*smoothstep(3.12,6.0,t)+0.77*smoothstep(5.7,8.9,t);
-  return drift*(1.0-smoothstep(24.3,29.2,t))*shore;
-}
-
 // A new sheet crosses the eye every half-second, then closer
 // together as the score gathers. The derivative sets shutter length.
 fn moteTravel() -> vec2f {
@@ -100,7 +92,6 @@ struct Mote {
   let row = instance/pitch+(side&1u)*halfWidth;
   let grid = vec2f(f32(instance%pitch),f32(row))-f32(halfWidth);
   let cell = select(grid,grid.yx,side==1u || side==2u);
-  let t = -f.ground.x;
   let travel = moteTravel();
   let id = floor(travel.x)+select(1.0+f32(plane),9.0-f32(plane),plane>=9u);
   let depth = id-travel.x;
@@ -131,7 +122,7 @@ struct Mote {
   let across = radius*px*(1.0+along/r);
   let corner = vec2f(f32(i&1u),f32((i>>1u)&1u))*2.0-1.0;
   let uv = center+axis*(corner.x*along)+vec2f(axis.y,-axis.x)*(corner.y*across);
-  let p = turn(uv/2.7,-0.054*sin(0.51*f.entry.w))+depth*moteDrift(t);
+  let p = turn(uv/2.7,-0.054*sin(0.51*f.entry.w));
   let world = vec3f(p,-depth);
   let xy = vec2f(dot(world,f.right.xyz),dot(world,f.up.xyz))/vec2f(f.up.w*f.right.w,f.up.w);
   let w = dot(world,f.front.xyz);

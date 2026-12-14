@@ -13,6 +13,13 @@ export const dot = (a: Vec, b: Vec) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 export const sum = (a: Vec, b: Vec): Vec => [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
 export const zero = (): Vec => [0, 0, 0]
 
+// Join two limits with a quadratic over the given width on either
+// side of their intersection. Both slopes match at the endpoints.
+export function smoothMax(a: number, b: number, width: number) {
+  const overlap = Math.max(0, 1 - Math.abs(a - b) / width)
+  return Math.max(a, b) + 0.25 * width * overlap * overlap
+}
+
 // Integral of a smoothstep from zero to one over a given duration.
 // Beyond the ramp, travel continues at unit speed.
 export function integratedRamp(t: number, duration: number) {

@@ -1,6 +1,7 @@
 import { Vault, vaultPrefix } from '../../src/render/vault.ts'
 import { entrance } from '../../src/music/voice.ts'
 import { Descent } from '../../src/flight/descent.ts'
+import { remnant } from './remnant.mjs'
 
 // A ray exactly across the path separates front and rear hemispheres.
 // Move one column through that plane by just 1/128 of a pixel.
@@ -172,9 +173,7 @@ function beacon(canvas, engine, ctx, time) {
   const d = new Descent([0, 0.26, 0.966])
   d.elapsed = time
   const { frame } = d.frame(width / height, height, [0.35, 1.7])
-  const t = -frame[32]
   frame[11] = 0.305 * Math.max(1, height / width)
-  frame.set([0.065 * Math.sin(0.93*t), 0.044 * Math.sin(0.78*t), -1], 12)
   engine.descend(frame)
   ctx.drawImage(canvas, 0, 0)
   const scale = height / (2 * frame[11])
@@ -188,11 +187,17 @@ function beacon(canvas, engine, ctx, time) {
     if (radius < 0.014) core = Math.max(core, data[i+1])
     if (radius > 0.032 && radius < 0.083) other = Math.max(other, data[i+1])
   }
-  if (other > core - 26) throw Error('Split beacon at ' + time + 's ' + JSON.stringify({ core, other }))
+  if (time >= 96 && other > core - 26) throw Error('Split beacon at ' + time + 's ' + JSON.stringify({ core, other }))
   return core
 }
 
 function checkBeacon(canvas, engine, ctx) {
+  // Keep the same sightline on the light through both moving
+  // corridors. An oscillating sky or camera takes it off the axis.
+  for (const at of [18, 29, 46, 56, 64, 79, 90]) {
+    const value = beacon(canvas, engine, ctx, at)
+    if (value < 130) throw Error('Lost sight of the beacon at ' + at + 's')
+  }
   const light = [96, 98, 99, 100].map(t => beacon(canvas, engine, ctx, t))
   if (light[0] < 175 || light.at(-1) < light[0] + 12) throw Error('Lost the sun ' + JSON.stringify(light))
   return light
@@ -280,7 +285,7 @@ function checkMotion(canvas, engine, ctx) {
     [2.9, 18.1, 22.4, 30.9, 38.5],
     [3.3, 47.2, 51.6406, 53.694, 57.24, 57.5833, 60.4],
     [5.3, 68.317, 73.661, 84.027, 84.9167, 87.095, 89.95, 94.7667, 103.232],
-    [2.8, 114.11, 134.0667, 138.269, 140.6667, 151],
+    [2.8, 114.11, 121.2667, 131.92, 134.0667, 135.0667, 138.269, 140.6667, 151],
     [1.6, 166.19, 175.21, 186.64, 194.52],
     [2.3, 204.234, 214.6333, 222.367, 234.33],
     [3.7, 242.4, 252.566, 261.27, 266.12],
@@ -295,6 +300,17 @@ function checkMotion(canvas, engine, ctx) {
 }
 
 export function inside(canvas, engine, ctx) {
+  // When leaving the far side of the nursery the galaxy fills
+  // the field on a glancing trajectory before the twin lights part.
+  for (const t of [231.875, 232.25, 232.375, 232.5]) exposure(canvas, engine, ctx, t)
+  // Measure each part of the encounter at speed. When the blast
+  // crosses the camera it moves fastest in the peripheral views.
+  for (const t of [235.83, 245.83, 246.1, 248.6, 250.83, 251.632, 252.9, 253.521, 256.53, 262.455, 265.59]) {
+    exposure(canvas, engine, ctx, t)
+  }
+  exposure(canvas, engine, ctx, 256.53, Math.PI / 2)
+  exposure(canvas, engine, ctx, 254.48, Math.PI)
+  exposure(canvas, engine, ctx, 257.56, Math.PI)
   const motion = checkMotion(canvas, engine, ctx)
   // Facing a wall or looking back as the last crystal goes by
   // exposes much faster edges than those in the default view.
@@ -305,11 +321,12 @@ export function inside(canvas, engine, ctx) {
   farSide(canvas, engine, ctx)
   const currents = checkWinding(canvas, engine, ctx)
   const entry = diskEntry(canvas, engine, ctx)
+  const collision = remnant(canvas, engine, ctx)
   const lamp = checkBeacon(canvas, engine, ctx)
   const rim = checkRim(canvas, engine, ctx)
   const seams = [
     11.7, 20, 40, 50.72, 70, 77.95, 78.116, 88.38, 91.942, 100.22, 100.948, 101.655,
-    105.99, 107.128, 111.736, 123.465, 141.8, 152.55, 167.854, 195.53, 218.16, 243.725, 266, 274,
+    105.99, 107.128, 111.736, 123.465, 141.8, 152.55, 167.854, 195.53, 218.16, 232.375, 243.725, 253.33, 259, 262.455, 266, 274,
   ].map(t => across(canvas, engine, ctx, t))
   if (Math.max(...seams) > 0.45) throw Error('Hard seam across the flight path ' + JSON.stringify(seams))
   const sides = [-1, 1].map(direction => passing(canvas, engine, ctx, direction))
@@ -319,5 +336,5 @@ export function inside(canvas, engine, ctx) {
   const ahead = unfolding(canvas, engine, ctx, -9, false)
   const behind = unfolding(canvas, engine, ctx, -6, true)
   if (ahead < 0.009 || behind < 0.009) throw Error('Missing passage through the crystal ' + JSON.stringify({ ahead, behind }))
-  return { currents, lamp, rim, entry, seams, sides, ahead, behind, motion }
+  return { currents, lamp, rim, entry, collision, seams, sides, ahead, behind, motion }
 }
