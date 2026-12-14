@@ -1,4 +1,4 @@
-import { Flight } from '../../src/flight.ts'
+import { lowPass } from './poses.mjs'
 
 // Translate the principal point one display pixel. Apart from lens falloff,
 // grain and the reconstruction filter, the same ray must return the same
@@ -65,24 +65,15 @@ export function continuity(gpu, canvas) {
   })
   // Look along hot crests where they cross the shadow, away from both
   // the lensed rim and the ship. The crests foreshorten into thin ribs.
-  const flight = new Flight()
-  flight.select('surf')
-  const idle = { thrust: 0, strafe: 0, rise: 0, boost: false, yaw: 0, pitch: 0 }
-  let tick = 0
   for (const [time, ...area] of [
     [5, 0.036, 0.292, 0.26, 0.394],
     [28, 0.064, 0.209, 0.44, 0.39],
     [37, 0.14, 0.19, 0.48, 0.343],
   ]) {
-    while (tick < 60 * time) {
-      flight.update(1 / 60, idle)
-      tick++
-    }
-    const { frame } = flight.frame(w / h, h, [1, 1, 1, 1])
-    frame[32] = 0
+    const frame = lowPass(time, w, h)
     samples.push({
       time,
-      surf: true,
+      low: true,
       ...analyze(read(frame), read(pan(frame, false)), read(pan(frame, true)), w, h, area),
     })
   }

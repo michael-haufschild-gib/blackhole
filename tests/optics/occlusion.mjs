@@ -1,4 +1,17 @@
-// Hold the material state and camera fixed. Changing the flight control
+import { TOUR_LEAD_IN } from '../../src/flight/tour.ts'
+
+export const idle = { thrust: 0, turn: 0, rise: 0, boost: false, yaw: 0, pitch: 0 }
+
+// Recreate a shot with the real tracking mount, including the opening
+// without a star encounter. Shot times start with the first pullback.
+export function seek(flight, time, fps = 60) {
+  flight.tour()
+  const ticks = Math.round(fps * (TOUR_LEAD_IN + time))
+  for (let i = 0; i < ticks; i++) flight.update(1 / fps, idle)
+  if (!flight.touring) throw Error('Tour stopped before t=' + time)
+}
+
+// Hold the material state and camera fixed. Changing the near-disk blend
 // must not remove the gas in front of the hull. Look at the actual engine
 // and model contributions separately by subtracting the no-ship canvas.
 export async function hullCover(gpu, canvas, flight, near, device, sampleHull) {
@@ -36,12 +49,12 @@ export async function hullCover(gpu, canvas, flight, near, device, sampleHull) {
   const rows = []
   for (const height of [0.28, 0.027, 0, -0.027]) {
     frame[1] = radius * height
-    for (const surf of [0, 1]) {
-      frame[21] = ship[27] = surf
+    for (const proximity of [0, 1]) {
+      frame[21] = ship[27] = proximity
       const reference = pixels(false, false)
       const hull = difference(pixels(true, false), reference)
       const engines = difference(pixels(false, true), reference)
-      rows.push({ height, surf, hull, engines, T: await transmission(ship) })
+      rows.push({ height, proximity, hull, engines, T: await transmission(ship) })
     }
   }
   const deck = await deckCover(flight, gpu, canvas, transmission)
@@ -54,7 +67,6 @@ export async function hullCover(gpu, canvas, flight, near, device, sampleHull) {
 async function deckCover(flight, gpu, canvas, transmission) {
   const deck = []
   flight.drag(0, 1.27)
-  const idle = { thrust: 0, strafe: 0, rise: 0, boost: false, yaw: 0, pitch: 0 }
   for (let i = 0; i < 60; i++) flight.update(1 / 60, idle)
   for (const time of [2.2, 4, 5.8]) {
     const { frame, ship } = flight.frame(canvas.width / canvas.height, canvas.height, [1, 1, 1, 1])
@@ -100,10 +112,9 @@ export async function pullback(flight, renderer, scene, device) {
     size: bytesPerRow * height,
     usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
   })
-  const idle = { thrust: 0, strafe: 0, rise: 0, boost: false, yaw: 0, pitch: 0 }
   const rows = []
   try {
-    flight.tour()
+    seek(flight, 0)
     for (let tick = 0; tick <= 390; tick++) {
       if (tick) flight.update(1 / 60, idle)
       if (tick % 30 !== 0) continue

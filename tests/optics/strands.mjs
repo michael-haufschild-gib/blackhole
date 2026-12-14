@@ -26,7 +26,7 @@ function flux(a, b) {
 }
 
 // Keep the scene in linear HDR to isolate the intrinsic light. Display
-// exposure and glare can differ between Free flight and Disk Surf.
+// exposure and glare can differ between cruising and skimming the disk.
 export async function strandCover(gpu, scene, device, flight) {
   const { width: w, height: h } = scene
   const bytesPerRow = Math.ceil((w * 8) / 256) * 256

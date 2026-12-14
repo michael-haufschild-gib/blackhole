@@ -18,10 +18,18 @@ export async function createCorona(
   compact = false,
 ) {
   const size = layerSize(compact)
+  // Favor adjacent azimuths in memory. Compact grids benefit from
+  // extra neighbors in height, full-size grids from more in radius.
+  const azimuths = gpu.limits.maxComputeInvocationsPerWorkgroup >= 256 ? 16 : 8
+  const radii = compact ? 4 : 8
+  const layers = compact ? 4 : 2
   const pipeline = await gpu.createComputePipelineAsync({
     label: 'Vertical gas transport',
     layout: 'auto',
-    compute: { module: gpu.createShaderModule({ code: coronaSource }), entryPoint: 'evolve' },
+    compute: {
+      module: gpu.createShaderModule({ code: coronaSource }), entryPoint: 'evolve',
+      constants: { azimuths, radii, layers },
+    },
   })
   const textures = [0, 1].map(() =>
     gpu.createTexture({
@@ -55,7 +63,7 @@ export async function createCorona(
     const pass = encoder.beginComputePass()
     pass.setPipeline(pipeline)
     pass.setBindGroup(0, groups[disk][current][slot])
-    pass.dispatchWorkgroups(size[0] / 8, size[1] / 4, size[2] / 4)
+    pass.dispatchWorkgroups(size[0] / azimuths, size[1] / radii, size[2] / layers)
     pass.end()
     current = 1 - current
   }

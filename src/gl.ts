@@ -1,13 +1,21 @@
+import { FULL_SHADOW } from './flight/descent.ts'
+import { shipFloats } from './flight/chase.ts'
+import { uniformFloats } from './render/inspiral.ts'
+import { coreCount, heatInstances, rearStart, streamCount, streamVertices, vaporCount, vaporStart } from './render/tides.ts'
 import type { Assets, Renderer } from './renderer.ts'
-import { FluidClock, gridSize, volumeSize, strandCount, strandVertices, knotsPerStrand } from './render/flow.ts'
+import { FluidClock, gridSize, volumeSize, strandCount, strandStart, strandVertices, knotsPerStrand } from './render/flow.ts'
+import { levels, scatter as bloomWeight } from './render/bloom.ts'
+import { drawMotes } from './render/motes.ts'
+import { Vault } from './render/vault.ts'
 import { Lens, DEFAULT_SPIN } from './render/lens.ts'
 import { LUT_SIZE } from './geodesics.ts'
-import { vs as quad, present, type Shader } from './quad.wgsl?glsl'
+import { programs, type Pair } from './render/programs.ts'
+import { vs as quad, present } from './quad.wgsl?glsl'
 import { fs as space, volumePass } from './space.wgsl?glsl'
 import { vs as strand, fs as glow } from './shaders/prominence.wgsl?glsl'
 import { evolve } from './fluid.wgsl?glsl'
 import { vs as hull, fs as material } from './ship.wgsl?glsl'
-import { down, up, finish } from './post.wgsl?glsl'
+import { down, down8, up, finish } from './post.wgsl?glsl'
 
 export async function createGL(canvas: HTMLCanvasElement, assets: Assets): Promise<Renderer> {
   const context = canvas.getContext('webgl2', {
@@ -21,38 +29,10 @@ export async function createGL(canvas: HTMLCanvasElement, assets: Assets): Promi
   const gl = context
   const hdr = gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float')
 
-  function program(vertex: Shader, fragment: Shader) {
-    const p = gl.createProgram()!
-    function attach(type: number, shader: Shader) {
-      const s = gl.createShader(type)!
-      gl.shaderSource(s, shader.code)
-      gl.compileShader(s)
-      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS))
-        throw new Error(gl.getShaderInfoLog(s) || 'GLSL compilation failed')
-      gl.attachShader(p, s)
-      gl.deleteShader(s)
-    }
-    attach(gl.VERTEX_SHADER, vertex)
-    attach(gl.FRAGMENT_SHADER, fragment)
-    gl.linkProgram(p)
-    if (!gl.getProgramParameter(p, gl.LINK_STATUS))
-      throw new Error(gl.getProgramInfoLog(p) || 'GLSL linking failed')
-    gl.useProgram(p)
-    // All uniform blocks use the default binding point 0 in both stages.
-    for (const [name, unit] of [...vertex.textures, ...fragment.textures]) {
-      gl.uniform1i(gl.getUniformLocation(p, name), unit)
-    }
-    return p
-  }
-
-  const universe = program(quad, space)
-  const integrate = program(quad, volumePass)
-  const advection = program(quad, evolve)
-  const flares = program(strand, glow)
-  const ship = program(hull, material)
-  const shrink = program(quad, down)
-  const expand = program(quad, up)
-  const display = program(present, finish)
+  const [universe, integrate, advection, flares, ship, shrink, expand, display] = await programs(gl,
+    [quad, space], [quad, volumePass], [quad, evolve], [strand, glow],
+    [hull, material], [quad, hdr ? down : down8], [quad, up], [present, finish],
+  )
 
   function uniform(size: number) {
     const ubo = gl.createBuffer()!
@@ -61,10 +41,11 @@ export async function createGL(canvas: HTMLCanvasElement, assets: Assets): Promi
     return ubo
   }
   const lens = new Lens()
-  const frameBuffer = uniform(lens.byteLength)
+  const vault = new Vault()
+  const frameBuffer = uniform(Math.max(lens.byteLength, vault.byteLength))
   const clock = new FluidClock(gl.getParameter(gl.UNIFORM_BUFFER_OFFSET_ALIGNMENT))
   const clocks = uniform(clock.data.byteLength)
-  const shipBuffer = uniform(144)
+  const shipBuffer = uniform(4 * shipFloats)
   const indexCount = assets.mesh.indices.length
   const vao = gl.createVertexArray()
   gl.bindVertexArray(vao)
@@ -95,7 +76,7 @@ export async function createGL(canvas: HTMLCanvasElement, assets: Assets): Promi
   gl.texImage2D(tex, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, assets.sky)
   gl.generateMipmap(tex)
   const plasma = texture(gl.LINEAR_MIPMAP_LINEAR, gl.REPEAT)
-  gl.texImage2D(tex, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, assets.plasma)
+  gl.texImage2D(tex, 0, gl.R8, gl.RED, gl.UNSIGNED_BYTE, assets.plasma)
   gl.generateMipmap(tex)
   const vapor = texture(gl.LINEAR_MIPMAP_LINEAR, gl.REPEAT, gl.TEXTURE_3D)
   gl.texImage3D(
@@ -128,8 +109,8 @@ export async function createGL(canvas: HTMLCanvasElement, assets: Assets): Promi
   const volume = target()
   gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, tex, nearGas, 0)
   gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1])
-  const small = Array.from({ length: 6 }, () => target())
-  const large = Array.from({ length: small.length - 1 }, () => target())
+  const bloom = Array.from({ length: levels }, () => target())
+  const weights: ReturnType<typeof bloomWeight>[] = []
   const fields = [target(gl.REPEAT), target(gl.REPEAT)]
   for (const field of fields) allocate(field, ...gridSize(compact))
   let current = 0
@@ -160,11 +141,11 @@ export async function createGL(canvas: HTMLCanvasElement, assets: Assets): Promi
     gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, w, h)
     allocate(scene, w, h)
     allocate(volume, ...volumeSize(w, h, quality, compact))
-    for (let i = 0; i < small.length; i++) {
+    for (let i = 0; i < bloom.length; i++) {
       w = Math.max(1, w >> 1)
       h = Math.max(1, h >> 1)
-      allocate(small[i], w, h)
-      if (i < large.length) allocate(large[i], w, h)
+      allocate(bloom[i], w, h)
+      weights[i] = bloomWeight(w, h)
     }
   }
 
@@ -179,10 +160,198 @@ export async function createGL(canvas: HTMLCanvasElement, assets: Assets): Promi
     if (second) bind(2, second)
     gl.drawArrays(gl.TRIANGLES, 0, 3)
   }
+  let singer: Awaited<ReturnType<typeof import('./knuffi/gl.ts').createSinger>>
+  let motes: WebGLProgram | null = null
+  let interior: WebGLProgram
+  let interiorWarm = false
+  let star: WebGLProgram | null = null
+  let wake: WebGLProgram
+  let visitor: WebGLBuffer
+
+  function post() {
+    let source = scene.color
+    gl.useProgram(shrink)
+    for (const out of bloom) {
+      fullscreen(out, source)
+      source = out.color
+    }
+    gl.useProgram(expand)
+    gl.enable(gl.BLEND)
+    gl.blendFunc(gl.CONSTANT_COLOR, gl.ONE_MINUS_CONSTANT_COLOR)
+    for (let i = bloom.length - 1; i > 0; i--) {
+      gl.blendColor(...weights[i])
+      fullscreen(bloom[i - 1], bloom[i].color)
+    }
+    gl.disable(gl.BLEND)
+    gl.useProgram(display)
+    fullscreen(null, scene.color, bloom[0].color)
+  }
+
+  const black = new Float32Array([0, 0, 0, 1])
+  function clearScreen() {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+    gl.clearBufferfv(gl.COLOR, 0, black)
+  }
+
+  function updateStar(tide: Float32Array<ArrayBuffer>, steps: number) {
+    gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, visitor)
+    gl.bufferSubData(gl.UNIFORM_BUFFER, 0, tide)
+    if (!steps || tide[26] < 0.001) return
+    gl.useProgram(wake)
+    gl.enable(gl.BLEND)
+    gl.blendFunc(gl.ONE, gl.ONE)
+    const field = fields[current]
+    gl.bindFramebuffer(gl.FRAMEBUFFER, field.fb)
+    gl.viewport(0, 0, field.w, field.h)
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, heatInstances)
+    gl.disable(gl.BLEND)
+  }
+
+  function farSky(tide?: Float32Array) {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, scene.fb)
+    gl.viewport(0, 0, scene.w, scene.h)
+    gl.clear(gl.COLOR_BUFFER_BIT)
+    if (tide && star) drawStar(tide, true)
+    gl.enable(gl.BLEND)
+    gl.useProgram(universe)
+    gl.blendFuncSeparate(gl.ONE, gl.SRC_ALPHA, gl.ZERO, gl.ZERO)
+    fullscreen(scene, paths, sky)
+    gl.disable(gl.BLEND)
+  }
+
+  function drawDebris(tide: Float32Array, start: number) {
+    const streams = streamCount(tide)
+    const clouds = vaporCount(tide)
+    if (clouds) gl.drawArraysInstanced(gl.TRIANGLE_STRIP, start + vaporStart, 4, clouds)
+    if (streams) gl.drawArraysInstanced(gl.TRIANGLE_STRIP, start, streamVertices, streams)
+  }
+
+  function drawStar(tide: Float32Array | undefined, behind: boolean) {
+    gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, visitor)
+    gl.useProgram(star)
+    gl.enable(gl.BLEND)
+    gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE)
+    if (tide) drawDebris(tide, behind ? rearStart : 0)
+    const count = tide ? coreCount(tide) : 1
+    if (count) gl.drawArraysInstanced(gl.TRIANGLE_STRIP, streamVertices + (behind ? 4 : 0), 4, behind ? count : 2 * count)
+    gl.disable(gl.BLEND)
+    gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, frameBuffer)
+  }
+
+  async function prepareStar() {
+    if (compact || star) return
+    const shader = await import('./shaders/tides.wgsl?glsl')
+    const [surface, heater] = await programs(gl, [shader.vs, shader.fs], [shader.footprint, shader.deposit])
+    try {
+      visitor = uniform(4 * uniformFloats)
+      wake = heater
+      star = surface
+      // First use can specialize the blend state even after link.
+      // A zero-initialized block gives this core zero radius.
+      if (scene.w) {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, scene.fb)
+        bind(3, nearGas)
+        bind(6, vapor, gl.TEXTURE_3D)
+        bind(8, volume.color)
+        drawStar(undefined, true)
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+        gl.flush()
+      }
+    } catch (error) {
+      star = null
+      gl.deleteProgram(surface)
+      gl.deleteProgram(heater)
+      throw error
+    }
+  }
+
+  function beginMotes() {
+    gl.blendFunc(gl.ONE, gl.ONE)
+    gl.useProgram(motes)
+  }
+
+  function cells(first: number, count: number) {
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, first, 4, count)
+  }
+
+  function scatter(frame: Float32Array, warm: boolean) {
+    // A linked GL program can still stall at the first draw with a
+    // new blend state. Keep one interior state, even on empty frames.
+    gl.clear(gl.COLOR_BUFFER_BIT)
+    gl.enable(gl.BLEND)
+    if (warm) {
+      beginMotes()
+      cells(4, 1) // first sheet, half-width 1
+    } else {
+      drawMotes(frame, cells, beginMotes)
+    }
+    gl.blendFuncSeparate(gl.ONE, gl.SRC_ALPHA, gl.ZERO, gl.ZERO)
+  }
+
+  async function prepareInterior(shadow?: Promise<void>) {
+    if (interior) return
+    const [shader, actor] = await Promise.all([
+      import('./shaders/descent.wgsl?glsl'), import('./knuffi/gl.ts'),
+    ])
+    // Download on approach. Drivers without parallel linking can
+    // block for several frames, so wait for the first black frame.
+    if (shadow && !gl.getExtension('KHR_parallel_shader_compile')) await shadow
+    const passes: Pair[] = [[quad, shader.interior], actor.shaders]
+    // Eight-bit targets clip bright points before the world attenuates them.
+    if (hdr) passes.push([shader.vs, shader.fs])
+    const batch = await programs(gl, ...passes)
+    const [world, performer, points] = batch
+    try {
+      singer = await actor.createSinger(gl, compact, performer, !hdr)
+      motes = points ?? null
+      interior = world
+    } catch (error) {
+      for (const program of batch) gl.deleteProgram(program)
+      throw error
+    }
+  }
+
   return {
     name: 'WebGL 2',
+    warmStar: !compact,
+    fence() {
+      const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0)
+      if (!sync) return
+      return () => {
+        const status = gl.clientWaitSync(sync, 0, 0)
+        gl.deleteSync(sync)
+        return status === gl.TIMEOUT_EXPIRED
+      }
+    },
+    prepare: (effect, shadow) => effect === 'star' ? prepareStar() : prepareInterior(shadow),
+    descend(frame) {
+      gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, frameBuffer)
+      gl.bufferSubData(gl.UNIFORM_BUFFER, 0, vault.uniforms(frame, !motes))
+      // The first exposure in full shadow primes the world, one
+      // cell and one face of the actor. Hold black until first light.
+      const dark = frame[32] === -1
+      if (interiorWarm && dark) return clearScreen()
+      bind(2, sky)
+      bind(6, vapor, gl.TEXTURE_3D)
+      gl.bindFramebuffer(gl.FRAMEBUFFER, scene.fb)
+      gl.viewport(0, 0, scene.w, scene.h)
+      if (motes) scatter(frame, dark)
+      gl.useProgram(interior)
+      gl.drawArrays(gl.TRIANGLES, 0, 3)
+      if (motes) gl.disable(gl.BLEND)
+      singer.draw(frame, dark)
+      interiorWarm = true
+      if (dark) return clearScreen()
+      post()
+    },
     resize,
-    draw(frame, craft, spin = DEFAULT_SPIN) {
+    draw(frame, craft, spin = DEFAULT_SPIN, _weight, tide) {
+      if (frame[3] <= FULL_SHADOW) {
+        // Keep the camera clock live through blackout and any wait for the interior.
+        gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, frameBuffer)
+        gl.bufferSubData(gl.UNIFORM_BUFFER, 0, lens.uniforms(frame, spin, 0))
+        return clearScreen()
+      }
       bind(6, vapor, gl.TEXTURE_3D)
       const steps = clock.update(frame)
       if (steps) {
@@ -195,6 +364,7 @@ export async function createGL(canvas: HTMLCanvasElement, assets: Assets): Promi
           current = 1 - current
         }
       }
+      if (tide && star) updateStar(tide, steps)
       gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, frameBuffer)
       gl.bufferSubData(gl.UNIFORM_BUFFER, 0, lens.uniforms(frame, spin, 0))
       bind(7, fields[current].color)
@@ -202,18 +372,19 @@ export async function createGL(canvas: HTMLCanvasElement, assets: Assets): Promi
       gl.useProgram(integrate)
       fullscreen(volume)
       bind(3, nearGas)
-      gl.useProgram(universe)
       bind(8, volume.color)
-      fullscreen(scene, paths, sky)
+      farSky(tide)
       const instances = strandCount(frame, compact)
       if (instances) {
         gl.useProgram(flares)
         gl.enable(gl.BLEND)
         gl.blendFunc(gl.ONE, gl.ONE)
-        gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, strandVertices, instances)
-        gl.drawArraysInstanced(gl.TRIANGLE_STRIP, strandVertices, 4, instances * knotsPerStrand)
+        const start = strandStart(instances, compact)
+        gl.drawArraysInstanced(gl.TRIANGLE_STRIP, start, strandVertices, instances)
+        gl.drawArraysInstanced(gl.TRIANGLE_STRIP, start + strandVertices, 4, instances * knotsPerStrand)
         gl.disable(gl.BLEND)
       }
+      if (tide && star) drawStar(tide, false)
       if (craft) {
         gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, shipBuffer)
         gl.bufferSubData(gl.UNIFORM_BUFFER, 0, craft)
@@ -226,19 +397,7 @@ export async function createGL(canvas: HTMLCanvasElement, assets: Assets): Promi
         gl.disable(gl.DEPTH_TEST)
         gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, frameBuffer)
       }
-      let source = scene.color
-      gl.useProgram(shrink)
-      for (const out of small) {
-        fullscreen(out, source)
-        source = out.color
-      }
-      gl.useProgram(expand)
-      for (let i = large.length - 1; i >= 0; i--) {
-        fullscreen(large[i], source, small[i].color)
-        source = large[i].color
-      }
-      gl.useProgram(display)
-      fullscreen(null, scene.color, source)
+      post()
     },
   }
 }

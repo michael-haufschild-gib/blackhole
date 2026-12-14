@@ -1,4 +1,4 @@
-import { Flight } from '../../src/flight.ts'
+import { lowPass } from './poses.mjs'
 import { analyze, pan } from './continuity.mjs'
 import { exchange } from './flicker.mjs'
 
@@ -23,34 +23,16 @@ function measure(image, w, h) {
   return { mean, sigma: Math.sqrt(square / samples - mean * mean), light: light / samples }
 }
 
-function pose(time, yaw, pitch, w, h) {
-  const flight = new Flight()
-  flight.select('surf')
-  const idle = { thrust: 0, rise: 0, strafe: 0, boost: false, yaw: 0, pitch: 0 }
-  for (let step = 0; step < time * 60; step++) {
-    if (step === 125) flight.drag((-yaw * Math.PI) / 180, (pitch * Math.PI) / 180)
-    flight.update(1 / 60, idle)
-  }
-  const { frame } = flight.frame(w / h, h, [1, 1, 1, 1])
-  frame[32] = 0
-  return { flight, idle, frame: frame.slice() }
-}
-
-function crossFlow(flight, idle, w, h, capture, first) {
+function crossFlow(pose, w, h, capture, first) {
   const pixels = [first]
-  for (let i = 0; i < 4; i++) {
-    flight.update(1 / 60, idle)
-    const { frame } = flight.frame(w / h, h, [1, 1, 1, 1])
-    frame[32] = 0
-    pixels.push(capture(frame))
-  }
+  for (let i = 1; i <= 4; i++) pixels.push(capture(pose(i)))
   return {
     fast: exchange(first, pixels[1], pixels[2], w, h).flashes,
     slow: exchange(first, pixels[2], pixels[4], w, h).flashes,
   }
 }
 
-// Follow the local Keplerian orbit for one 30 Hz frame in Surf. A fixed
+// Follow the local Keplerian orbit for one 30 Hz frame near the disk. A fixed
 // camera sees the gas move underneath, while a co-moving observer should
 // still recognize the same material. Allow for shear and vertical motion.
 function track(frame, image, capture) {
@@ -100,7 +82,8 @@ export function lookaround(gpu, canvas) {
     [42, 0, 75],
   ]
   return views.map(([time, yaw, pitch]) => {
-    const { flight, idle, frame } = pose(time, yaw, pitch, w, h)
+    const pose = tick => lowPass(time, w, h, yaw, pitch, tick)
+    const frame = pose(0)
     const image = capture(frame)
     const x = capture(pan(frame, false))
     const y = capture(pan(frame, true))
@@ -114,7 +97,7 @@ export function lookaround(gpu, canvas) {
       across,
       error,
       ...track(frame, image, capture),
-      ...crossFlow(flight, idle, w, h, capture, image),
+      ...crossFlow(pose, w, h, capture, image),
     }
   })
 }

@@ -17,15 +17,36 @@ export function volumeSize(w: number, h: number, quality?: string, compact = fal
   return [Math.max(1, Math.floor(w * scale / stretch)), Math.max(1, Math.floor(h * scale * stretch))]
 }
 
-// Keep in sync with SEGMENTS and KNOTS in prominence.wgsl. Skip when
-// distance or height has faded it to zero in prominence.wgsl.
+// Keep in sync with SEGMENTS and KNOTS in prominence.wgsl.
 export const strandVertices = 2 * (48 + 1)
 export const knotsPerStrand = 4
+
+// The center can get within 0.65r of the observer only between
+// 0.35r and 1.65r in the disk plane. Cover the full jitter range
+// and pad both bounds slightly for shader arithmetic.
+const radialBands = Array.from({ length: 16 }, (_, i) => {
+  const r = 3.4 * Math.exp(0.085 * i)
+  return { inner: 0.347 * 0.9785 * r, outer: 1.653 * 1.0215 * r }
+})
+
 export function strandCount(frame: Float32Array, compact: boolean) {
   const radius = Math.hypot(frame[0], frame[1], frame[2])
   const height = Math.abs(frame[1]) / radius
   if (radius >= 16 || height < 0.001 || height >= 0.132) return 0
-  return 18 * 16 * (compact ? 4 : 8)
+  const position = Math.hypot(frame[0], frame[2])
+  // The last inner bound and the first outer bound straddle 5 Rs.
+  // Only one end can be hidden, so a single count describes the draw.
+  let bands = 0
+  for (const { inner, outer } of radialBands) {
+    if (inner <= position && position <= outer) bands++
+  }
+  return 18 * bands * (compact ? 4 : 8)
+}
+
+// Both the strip and its knots fit within 128 vertices. Select
+// one such block per count of skipped bands via firstVertex.
+export function strandStart(instances: number, compact: boolean) {
+  return 128 * (16 - instances / (18 * (compact ? 4 : 8)))
 }
 
 // The column can take up to four disk steps at a time. A negative

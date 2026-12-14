@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { AutoScale, dimensions } from '../src/render/resolution.ts'
 import { FramePacer } from '../src/render/pacing.ts'
-import { FluidClock, strandCount, volumeSize } from '../src/render/flow.ts'
+import { FluidClock, strandCount, strandStart, strandVertices, volumeSize } from '../src/render/flow.ts'
 
 test('gas covers the full flight interval at high warp and on slow displays', () => {
   const clock = new FluidClock(256)
@@ -54,6 +54,34 @@ test('local plasma detail follows both disk faces and skips distant or hidden dr
   ]) {
     frame.set([0, height, radius])
     assert.equal(strandCount(frame, false), 0, `unexpected local draw at y=${height}, z=${radius}`)
+  }
+})
+
+test('radial culling keeps complete groups of 18 sectors at either end of the disk', () => {
+  assert.ok(strandVertices + 4 <= 128, 'vertex slots for consecutive band counts overlap')
+  for (const [r, bands] of [[1.08, 0], [2, 7], [5, 16], [8.8, 10], [10.58, 8], [14.9, 4]]) {
+    const frame = new Float32Array([0.6 * r, -0.021 * r, -0.8 * r])
+    for (const compact of [false, true]) {
+      const count = strandCount(frame, compact)
+      assert.equal(count, 18 * bands * (compact ? 4 : 8))
+      assert.equal(strandStart(count, compact), 128 * (16 - bands))
+    }
+  }
+})
+
+test('both jitter extremes survive around the radial visibility limits', () => {
+  function visible(r: number, angle: number) {
+    const frame = new Float32Array([r * Math.sin(angle), 0.021 * r, r * Math.cos(angle)])
+    return strandCount(frame, false) / (18 * 8)
+  }
+  for (let i = 0; i < 16; i++) {
+    const r = 3.4 * Math.exp(0.085 * i)
+    const inside = (1 - 0.65) * r * (1 - 0.0215)
+    const outside = (1 + 0.65) * r * (1 + 0.0215)
+    for (const angle of [0, Math.PI / 4, -2.31]) {
+      assert.ok(visible(inside, angle) >= i + 1)
+      if (outside < 16) assert.ok(visible(outside, angle) >= 16 - i)
+    }
   }
 })
 
@@ -151,6 +179,34 @@ test('a display capped at 30 Hz holds full resolution while a GPU delivering hal
   }
 })
 
+test('GL distinguishes an idle 30 Hz display from queued work at the same cadence', () => {
+  function sample(hz: number, load: number) {
+    const pace = new FramePacer()
+    const scale = new AutoScale(false)
+    let issued = 0, polled = 0
+    const fence = () => {
+      assert.equal(issued++, polled, 'must retire each fence before another is issued')
+      return () => polled++ % 4 < load
+    }
+    for (let i = 0; i < 6; i++) {
+      for (let frame = 0; frame < hz/2; frame++) {
+        const t = i*500 + frame*1000/hz
+        assert.ok(pace.admit(t))
+        pace.track(undefined, fence)
+      }
+      scale.observe(hz, pace.target(500))
+    }
+    return { level: scale.level, issued, polled }
+  }
+  const pressure = sample(30, 4)
+  assert.ok(pressure.level < 0.85, 'busy GL queue mistaken for a power-saving cap')
+  assert.ok(pressure.issued <= 24, 'sampling GL too frequently')
+  assert.ok(pressure.polled >= pressure.issued-1)
+  assert.equal(sample(30, 0).level, 1)
+  assert.equal(sample(30, 1).level, 1, 'one delayed fence should not lower resolution')
+  for (const hz of [60, 90, 120]) assert.equal(sample(hz, 4).issued, 0, 'probed an unambiguous cadence')
+})
+
 test('busy GPU never has more than two outstanding submissions and a lost device releases the slot', async () => {
   const pace = new FramePacer()
   const first = Promise.withResolvers<void>()
@@ -169,21 +225,23 @@ test('busy GPU never has more than two outstanding submissions and a lost device
   assert.equal(pace.admit(67), true)
 })
 
-async function display(pace: FramePacer, hz: number, workload: number, second: number) {
-  let delivered = 0
+async function display(pace: FramePacer, hz: number, workload: number, second: number, skip = 0) {
+  const admissions: number[] = []
   const jobs = []
   for (let frame = 1; frame <= hz; frame++) {
+    if (frame === skip) continue
     const now = (second + frame / hz) * 1000
     while (jobs[0]?.end <= now) jobs.shift()?.resolve()
     await Promise.resolve()
     if (!pace.admit(now)) continue
-    delivered++
+    admissions.push(frame)
     const { promise, resolve } = Promise.withResolvers<void>()
     jobs.push({ end: Math.max(now, jobs.at(-1)?.end ?? 0) + workload, resolve })
     pace.track(promise)
   }
   for (const job of jobs) job.resolve()
-  return { delivered, target: pace.target(1000) }
+  const intervals = admissions.slice(1).map((frame, i) => frame - admissions[i])
+  return { delivered: admissions.length, target: pace.target(1000), intervals }
 }
 
 test('a fast display stays native when possible and runs evenly when GPU-bound', async () => {
@@ -201,6 +259,53 @@ test('a fast display stays native when possible and runs evenly when GPU-bound',
     for (let i = 0; i < 5; i++) await display(pace, hz, 6, i + 3)
     assert.equal((await display(pace, hz, 6, 8)).delivered, hz)
   }
+})
+
+test('fast panels use the shortest sustainable whole number of refreshes', async () => {
+  for (const [hz, work, refreshes] of [
+    [165, 4, 1], [165, 7, 2], [165, 12, 2], [180, 12, 3], [200, 9, 2],
+    [240, 4, 1], [240, 7, 2], [240, 10, 3], [240, 15, 4],
+  ]) {
+    const pace = new FramePacer()
+    await display(pace, hz, work, 0)
+    await display(pace, hz, work, 1)
+    const { delivered, intervals, target } = await display(pace, hz, work, 2)
+    const label = hz + ' Hz at ' + work + ' ms'
+    assert.equal(target, 60, label)
+    assert.ok(Math.abs(delivered - hz / refreshes) <= 0.5, label)
+    assert.ok(intervals.every(gap => gap === refreshes), label)
+    assert.equal(pace.headroom, refreshes === 1, label)
+  }
+})
+
+test('a missed callback does not cost a second refresh or cause a catch-up burst', async () => {
+  const pace = new FramePacer()
+  await display(pace, 165, 10, 0)
+  for (let i = 1; i <= 6; i++) {
+    const { delivered, intervals } = await display(pace, 165, 10, i, 23 + i)
+    assert.ok(delivered >= 81)
+    assert.ok(intervals.every(gap => gap === 2 || gap === 3))
+    assert.ok(intervals.filter(gap => gap === 3).length <= 1)
+  }
+})
+
+test('recovery can reach a faster divisor before native refresh is sustainable', async () => {
+  const pace = new FramePacer()
+  await display(pace, 240, 15, 0)
+  assert.equal((await display(pace, 240, 15, 1)).delivered, 60)
+  for (let i = 2; i < 7; i++) await display(pace, 240, 7, i)
+  assert.equal((await display(pace, 240, 7, 7)).delivered, 120)
+  for (let i = 8; i < 13; i++) await display(pace, 240, 4, i)
+  assert.equal((await display(pace, 240, 4, 13)).delivered, 240)
+})
+
+test('pacing alone never cuts a capable 165 Hz panel to 55 FPS', async () => {
+  const pace = new FramePacer()
+  await display(pace, 165, 15, 0)
+  const { delivered, target } = await display(pace, 165, 15, 1)
+  assert.ok(delivered >= 60)
+  assert.equal(target, 60)
+  assert.equal(pace.headroom, false)
 })
 
 test('Auto retires Kerr tracing before cutting pixels, with a smooth, conservative recovery', () => {

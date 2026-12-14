@@ -24,7 +24,7 @@ fn stars(uv:vec2f,dx:vec2f,dy:vec2f,latitude:f32,count:f32) -> vec3f {
 }
 
 fn universe(dir:vec3f,dx:vec3f,dy:vec3f) -> vec3f {
-  let uv = vec2f(fract(0.6408521+atan2(dir.x,-dir.z)/TAU), 0.5-asin(clamp(dir.y,-1.0,1.0))/PI);
+  let uv = vec2f(fract(0.6408521+bearing(dir.x,-dir.z)/TAU), 0.5-asin(clamp(dir.y,-1.0,1.0))/PI);
   let latitude = max(0.0001,length(dir.xz));
   let horizontal = vec3f(-dir.z,0.0,dir.x)/latitude;
   let vertical = cross(horizontal,dir);

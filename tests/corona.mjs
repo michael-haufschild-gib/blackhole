@@ -207,7 +207,7 @@ try {
       travel.push({ tick, r, cells, expected, peak })
     }
 
-    // Follow hot gas at surf radii for a quarter second. Regress the heat
+    // Follow hot gas near the disk for a quarter second. Regress the heat
     // one layer farther from the plane against the original hot cells, then
     // compare with staying at the same height. Both follow orbital motion.
     const lag = 16

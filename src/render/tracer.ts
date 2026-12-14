@@ -1,3 +1,10 @@
+// The scene emits the surviving fraction of light from behind the disk.
+// Keep alpha clear for the subsequent ship composite.
+export const transmission: GPUBlendState = {
+  color: { srcFactor: 'one', dstFactor: 'src-alpha' },
+  alpha: { srcFactor: 'zero', dstFactor: 'zero' },
+}
+
 // The base path has already compiled. Keep a failure in the optional
 // tracer local to this pipeline so Auto still gets hardware rendering.
 export async function tracer(
@@ -16,7 +23,7 @@ export async function tracer(
       label: 'Geodesics fs (Kerr)',
       layout: gpu.createPipelineLayout({ bindGroupLayouts: [layout] }),
       vertex: { module: quad, entryPoint: 'vs' },
-      fragment: { module, entryPoint: 'spinning', targets: [{ format }] },
+      fragment: { module, entryPoint: 'spinning', targets: [{ format, blend: transmission }] },
     })
   } catch (error) {
     console.warn('Kerr tracing unavailable. Using the shadow contour.', error)

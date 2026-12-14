@@ -5,6 +5,8 @@ struct ShipFrame {
   motion: vec4f,    // apparent disk radius, throttle, boost, surf
   disk: vec4f,      // disk normal, side of MSAA crop in pixels (0 if full frame)
   viewport: vec4f,  // drive center UV, inverse full viewport size
+  time: f32,        // matches the clock in the lens pass
+  pixels: f32,      // projected diameter
 }
 
 @group(0) @binding(0) var<uniform> ship: ShipFrame;
@@ -147,7 +149,11 @@ fn reflectionLight(ray:vec3f) -> vec3f {
   let ignition = 0.031 + 2.5*exp2(-13300.0*nozzle);
   let point = 1.0-smoothstep(24.0,59.0,ship.clip[3].w);
   let aperture = mix(1.0,ignition,point*wheel*step(2.0,s.emission.b));
-  color += s.emission*lightPower*aperture;
+  let blend = unresolved(ship.pixels,7.6/ship.motion.x);
+  // The last mirror glints also shrink far below a pixel.
+  color /= 1.0+blend*max(color.r,max(color.b,color.g))*1.4;
+  color += s.emission*lightPower*aperture*(1.0-blend);
+  color = receding(color,ship.time);
   let uv = ship.viewport.xy;
   let front = chaseHaze(uv,ship.clip[3].w);
   if (front.a<1.0 || surf>0.001) {

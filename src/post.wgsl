@@ -5,9 +5,9 @@ struct Frame {
   front: vec4f,
   look: vec4f,
   flight: vec4f,
-  drivesA: vec4f,
+  drivesA: vec4f, // drive positions, or Pilot windscreen light in x
   drivesB: vec4f,
-  optics: vec4f,  // ship visible, tracking shot, fraction of screen height, surge
+  optics: vec4f,  // ship visible, speed, fraction of screen height, surge
 
 }
 @group(0) @binding(0) var<uniform> f: Frame;
@@ -31,28 +31,51 @@ fn filter4(p: vec2f, d: vec2f) -> vec3f {
   return (tap(p+d)+tap(p-d)+tap(p+k)+tap(p-k))*0.25;
 }
 
-@fragment fn down(@location(0) uv: vec2f) -> @location(0) vec4f {
-  let d = 1.0/vec2f(textureDimensions(source));
-  let x = vec2f(d.x,0.0);
-  let y = vec2f(0.0,d.y);
-  let energy = (tap(uv)*4.0 + filter4(uv,d)*4.0
-         + (tap(uv+x)+tap(uv-x)+tap(uv+y)+tap(uv-y))*2.0)*0.0625;
+fn reduce(uv: vec2f) -> vec3f {
+  let size = vec2f(textureDimensions(source));
+  // At any fractional texel offset p the 1-2-1 kernel spans four
+  // texels, with weights (1-p, 2-p, 1+p, p)/4. Sample each pair
+  // bilinearly. Retain that phase for odd and one-pixel levels.
+  let texel = uv*size-0.5;
+  let phase = fract(texel);
+  let b = 1.0 + 2.0*phase;
+  let a = 4.0-b;
+  let start = floor(texel) + 0.5;
+  let lo = (start - (1.0-phase)/a)/size;
+  let hi = (start + 1.0 + phase/b)/size;
+  let top = a.x*tap(lo) + b.x*tap(vec2f(hi.x,lo.y));
+  let bottom = a.x*tap(vec2f(lo.x,hi.y)) + b.x*tap(hi);
+  return (a.y*top + b.y*bottom)*0.0625;
+}
+
+fn scatterEnergy(energy: vec3f) -> vec4f {
   // Softly limit bright knots as they spread into each wider level.
   // Keep the original mean in alpha for the local contrast filter.
   let peak = mix(energy.rrr,energy,0.54);
   return vec4f(energy/(vec3f(1.0)+0.105*peak),energy.r);
 }
 
+@fragment fn down(@location(0) uv: vec2f) -> @location(0) vec4f {
+  return scatterEnergy(reduce(uv));
+}
+
+// On eight-bit WebGL targets, rounding at each level can turn
+// small interpolation errors into bands. Keep all nine taps there.
+@fragment fn down8(@location(0) uv: vec2f) -> @location(0) vec4f {
+  let d = 1.0/vec2f(textureDimensions(source));
+  let x = vec2f(d.x,0.0);
+  let y = vec2f(0.0,d.y);
+  let energy = (tap(uv)*4.0 + filter4(uv,d)*4.0
+         + (tap(uv+x)+tap(uv-x)+tap(uv+y)+tap(uv-y))*2.0)*0.0625;
+  return scatterEnergy(energy);
+}
+
 @fragment fn up(@location(0) uv: vec2f) -> @location(0) vec4f {
   let size = vec2f(textureDimensions(source));
   let d = vec2f(1.87,1.34)/size;
   let energy = 0.32*tap(uv)+0.68*filter4(uv,0.88*d);
-  let local = textureSampleLevel(second,bilinear,uv,0.0);
-  // A phone's smallest levels span a large fraction of the frame.
-  // Taper the far tail of the scattering kernel in angular space.
-  let radius = smoothstep(4.0,26.0,min(size.x,size.y));
-  let scatter = vec3f(0.563,0.599,0.619)+radius*vec3f(0.274,0.256,0.243);
-  return vec4f(mix(local.rgb,energy,scatter),local.a);
+  // Fixed-function blending adds the result to the existing level.
+  return vec4f(energy,0.0);
 }
 
 fn film(x: vec3f) -> vec3f {
@@ -69,9 +92,17 @@ fn glint(uv: vec2f, point: vec2f) -> vec3f {
   let p = (uv-point)*vec2f(f.right.w,1.0)/spread;
   let d2 = dot(p,p);
   if (d2>0.26) {return vec3f(0.0);}
-  let veil = 0.123*exp(-d2*42.0) + 1.14*exp(-d2*508.0);
-  let streak = 1.2*exp(-9.0*abs(p.x)-335.0*abs(p.y));
-  let core = 1.12*exp(-d2*2150.0);
+  // Integrate the narrow streak over a pixel. Convolve each drive
+  // core with a pixel-width footprint of the same variance.
+  let pixel = 1.0/(spread*f.front.w);
+  let bounds = 335.0*(vec2f(p.y)+vec2f(-0.5,0.5)*pixel);
+  let cdf = sign(bounds)*(vec2f(1.0)-exp(-abs(bounds)));
+  let streak = 1.2*exp(-9.0*abs(p.x))*(cdf.y-cdf.x)/(335.0*pixel);
+  let blur = pixel*pixel/6.0;
+  let sharp = 1.0/(1.0+2150.0*blur);
+  let soft = 1.0/(1.0+508.0*blur);
+  let veil = 0.123*exp(-d2*42.0) + 1.14*soft*exp(-d2*508.0*soft);
+  let core = 1.12*sharp*exp(-d2*2150.0*sharp);
   let light = vec3f(0.081,0.228,1.0)*(veil+streak) + vec3f(0.18,0.83,1.0)*core;
   return light;
 }
@@ -84,10 +115,19 @@ fn glint(uv: vec2f, point: vec2f) -> vec3f {
   let glow = bloom/(vec3f(1.0)+0.48*bloom);
   let halo = glow*vec3f(1.01,0.942,1.06);
   let lens = max(0.32,1.0-0.206*dot(p,p)-0.078*dot(p*p,p*p));
-  let glass = f.optics.y;
   let focal = textureSampleLevel(source,bilinear,uv,0.0);
   let craft = focal.a;
   var color = focal.rgb;
+  // The descent has no vehicle, gas or exterior light floor. Keep
+  // true black while crossing the horizon.
+  if (f.optics.x < 0.0) {
+    // Keep the catchlights sharp and the eyes dark, even in the
+    // reflected light of the halo. The singer writes coverage to A.
+    let response = mix(0.42,0.016+0.042*smoothstep(0.2,1.1,color.g),focal.a);
+    let radiance = color+glow*(response*f.look.y);
+    let linear = max(vec3f(0.0),radiance*(1.47*f.look.x*lens));
+    return vec4f(film(linear),1.0);
+  }
 
   // Suppress spill around exposed struts. A foreground eruption
   // covers the hull and the background with the same luminous gas.
@@ -109,18 +149,27 @@ fn glint(uv: vec2f, point: vec2f) -> vec3f {
   color *= exp2((1.0-silhouette)*(1.12*detail+1.36*relief));
   // A narrow warm halo close to the brightest filaments, over a broad,
   // neutral veil. Neither is keyed to the orbital clock or a metered image.
-  let scattering = (0.34+0.05*glass-0.071*f.flight.y)*(1.0-0.946*occlusion);
+  let scattering = (0.34-0.071*f.flight.y)*(1.0-0.946*occlusion);
   let warm = vec3f(0.87,0.32,0.164)*scatter.a/(1.0+scatter.a);
   color += (halo+warm)*scattering*f.look.y;
   let proximity = 1.0-smoothstep(3.2,9.2,length(f.eye.xyz));
-  color *= f.look.x*lens*(1.045+1.14*glass+0.16*f.flight.y)*exp2(-1.22*proximity);
-  let heat = smoothstep(0.09,0.68,color.r)*(1.0-0.44*glass-0.34*f.flight.y);
+  color *= f.look.x*lens*(1.045+0.16*f.flight.y)*exp2(-1.22*proximity);
+  let heat = smoothstep(0.09,0.68,color.r)*(1.0-0.34*f.flight.y);
   color *= mix(vec3f(1.0,0.987,1.055),vec3f(1.58,1.013,0.79),heat);
   if (nearby) {
     let light = glint(uv,f.drivesA.xy)+glint(uv,f.drivesA.zw)
               + glint(uv,f.drivesB.xy)+glint(uv,f.drivesB.zw);
     let resolved = smoothstep(0.0,9.0,f.optics.z*f.front.w);
-    color += light*visible*(0.31+0.69*resolved)*(0.66+0.21*glass+0.38*f.flight.x+0.88*f.flight.y)*f.look.y;
+    let gain = 1.0+0.086*unresolved(f.optics.z*f.front.w,length(f.eye.xyz));
+    color += receding(light,f.eye.w)*gain*visible*(0.31+0.69*resolved)*(0.66+0.38*f.flight.x+0.88*f.flight.y)*f.look.y;
+  }
+  if (f.optics.z==0.0 && f.drivesA.x>0.0) {
+    // A grazing reflection on the curved lower edge of the Pilot
+    // windscreen. Leave the central sightline and the sky untouched.
+    let edge = p.y+0.38*p.x*p.x+0.16*p.x;
+    let veil = smoothstep(0.24,1.47,edge);
+    let lip = smoothstep(0.84,1.06,p.y+0.13*p.x*p.x);
+    color += vec3f(0.067,0.012,0.002)*f.drivesA.x*(0.71*veil+0.29*lip);
   }
   let coord = uv*dims;
   let grain = fract(52.982*fract(dot(coord,vec2f(0.06711056,0.00583715))));
@@ -128,7 +177,17 @@ fn glint(uv: vec2f, point: vec2f) -> vec3f {
   let stock = raw*vec3f(1.0,0.998,0.987) + vec3f(0.0,0.08,0.11)*(1.0-raw.r)*smoothstep(0.0,0.35,raw.b);
   let shadows = 1.0-smoothstep(0.0,0.35,raw.g);
   let contrast = 0.66+0.34*smoothstep(0.025,0.49,raw.g);
-  let mapped = stock*contrast + (vec3f(0.01,0.018,0.027)+vec3f(0.027,0.036,0.045)*glass)*shadows
-             + vec3f(grain-0.5)*(0.005+0.005*raw.r);
+  // Let an unlit ray in the shadow become absolute black as we
+  // leave the inner edge of the disk. Exposed gas retains its grain.
+  let rim = smoothstep(2.08,3.04,length(f.eye.xyz));
+  let floor = max(rim,smoothstep(0.0,0.12,raw.r));
+  // Avoid amplifying subpixel drive reflections into fluctuating
+  // 1–2 count halos across the unlit sky at the very end.
+  let toe = max(rim,smoothstep(0.0,0.042,max(raw.r,max(raw.g,raw.b))));
+  // Dither the last fraction of a display level with the same
+  // stationary grain. A fully unlit pixel still quantizes to zero.
+  let dither = min(floor,max(0.0039,floor*(0.005+0.005*raw.r)));
+  let paper = vec3f(0.01,0.018,0.027)*shadows*floor + vec3f(grain-0.5)*dither;
+  let mapped = stock*contrast*toe + paper;
   return vec4f(mapped,1.0);
 }

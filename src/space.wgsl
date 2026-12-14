@@ -7,7 +7,7 @@ struct Frame {
   flight: vec4f,  // boost, surf, Doppler color strength, disk clock
   drivesA: vec4f,
   drivesB: vec4f,
-  optics: vec4f,  // ship visible, flyby, ship size, surge
+  optics: vec4f,  // ship visible, speed in c, ship size, surge
   spin: vec4f,    // angular radius, signed csc(theta), a/M, traced fraction
   cone: array<vec4f,33>,
 }
@@ -67,6 +67,14 @@ fn spectral(rgb:vec3f,r:f32,L:f32) -> vec3f {
 // advected eddies. WebGPU additionally transports gas between height layers.
 fn transport(uv:vec3f) -> vec4f { return vec4f(0.0); }
 
+// On some Metal backends atan2(y, -0) returns the opposite
+// quarter-turn. Tangents on an axis must meet the same node
+// from both directions. At the pole longitude is arbitrary.
+fn bearing(y:f32,x:f32) -> f32 {
+  if (x==0.0) {return 0.5*PI*sign(y);}
+  return atan2(y,x);
+}
+
 fn polar(p:vec2f,r:f32) -> vec2f {
   return vec2f(atan2(p.x,p.y)/TAU,clamp(log(r/2.44)/1.89,0.002,0.998));
 }
@@ -86,6 +94,11 @@ struct VolumeSample {
 // #include "shaders/foreground.wgsl"
 
 // #include "shaders/sky.wgsl"
+
+fn equator(y:f32,bend:f32) -> f32 {
+  let side = select(-1.0,1.0,y>=0.0);
+  return bearing(max(0.000001,abs(y)), -bend*side);
+}
 
 fn coverage(impact:f32,y:f32,node:f32) -> f32 {
   return (1.0-smoothstep(14.0,15.4,impact))
@@ -107,8 +120,9 @@ fn coverage(impact:f32,y:f32,node:f32) -> f32 {
   let e = invR*sqrt(1.0-invR)/st;
   let impact = 1.0/e;
 
-  let side = select(-1.0,1.0,radial.y>=0.0);
-  let node = atan2(max(0.000001,abs(radial.y)), -tangent.y*side);
+  // At low latitudes coverage is independent of the crossing angle.
+  var node = 0.0;
+  if (abs(radial.y)>0.38) { node = equator(radial.y,tangent.y); }
   let volume = coverage(impact,radial.y,node);
   let empty = vec4f(0.0,0.0,0.0,1.0);
   if (volume<0.0001) { return VolumeSample(empty,empty); }
@@ -135,6 +149,10 @@ fn deflection(side:f32,angle:f32) -> f32 {
   return angle+offset*weight/(1.0+1.15*max(0.0,angle-center)/f.spin.x);
 }
 
+fn emitting(r:f32) -> bool {
+  return r>2.37 && r<14.36;
+}
+
 struct LightPath {
   sky:vec3f,
   L:f32,
@@ -155,8 +173,21 @@ fn arc(angle:f32,invR:f32,e:f32) -> AtlasArc {
   let inward = angle<0.5*PI;
   let capture = inward && e*BC>=1.0;
   let observer = path(vec2f(1023.0*min(angle,PI-angle)/(PI*0.5),768.0+508.0*invR))/(1.0+e);
-  let sweep = 2.0*turn(min(e,1.0/BC));
-  return AtlasArc(e,inward,capture,observer,select(observer,sweep-observer,inward));
+  var toSky = observer;
+  if (inward && !capture) { toSky = 2.0*turn(min(e,1.0/BC))-observer; }
+  return AtlasArc(e,inward,capture,observer,toSky);
+}
+
+// Rays outside the radial table still contribute their endpoints to
+// neighboring beam footprints. Row 0 (infinity) is identically zero.
+fn sampleOrbit(e:f32,pos:f32) -> f32 {
+  if (pos<=0.0) { return 0.0; }
+  let x = 1023.0*e/(1.0+e);
+  if (pos<4.0) { return path(vec2f(x,pos*191.75)); }
+  let u = min(1023.0,x);
+  let i = min(1022,i32(u));
+  return mix(textureLoad(paths,vec2i(i,767),0).x,
+             textureLoad(paths,vec2i(i+1,767),0).x,u-f32(i));
 }
 
 // The background sees the full deflection. The first crossing on the
@@ -182,15 +213,17 @@ fn atlasRay(radial:vec3f,tangent:vec3f,e:f32,raw:f32,angle:f32,invR:f32,node:f32
     let distance = select(min(before,ray.toSky-phi),before,ray.capture);
     let dist = select(ray.observer-phi,distance,ray.inward);
     let pos = dist*(1.0+ray.e);
-    let ir = path(vec2f(1023.0*ray.e/(1.0+ray.e),clamp(pos*191.75,0.0,767.0)));
+    let ir = sampleOrbit(ray.e,pos);
     let direction = select(axis,-axis,i==1);
     let point = direction/max(0.025,ir);
     beam.hit[i] = vec4f(point,select(0.0,ir,pos>0.0 && pos<4.0),phi);
-    let orbital = ir/ray.e;
-    let outbound = !ray.capture && (before>ray.toSky-phi || !ray.inward);
-    let vr = select(-1.0,1.0,outbound)*sqrt(max(0.0,1.0-orbital*orbital*(1.0-ir)));
-    beam.velocity[i] = vr*vec3f(direction.x,0.0,direction.y)
-                     + orbital*(cos(phi)*tangent-sin(phi)*radial);
+    if (pos<4.0 && emitting(1.0/max(0.025,ir))) {
+      let orbital = ir/ray.e;
+      let outbound = !ray.capture && (before>ray.toSky-phi || !ray.inward);
+      let vr = select(-1.0,1.0,outbound)*sqrt(max(0.0,1.0-orbital*orbital*(1.0-ir)));
+      beam.velocity[i] = vr*vec3f(direction.x,0.0,direction.y)
+                       + orbital*(cos(phi)*tangent-sin(phi)*radial);
+    }
     ray = far;
   }
   return beam;
@@ -213,6 +246,39 @@ fn needsPath(veil:vec4f) -> bool {
   return veil.a>0.005 || resolvedSurface(f.eye.xyz*invR,invR)>0.0;
 }
 
+// #include "shaders/pressure.wgsl"
+
+// The narrow, unresolved part of the disk has more than one image.
+// Approximate successive half-orbits near the critical curve by BC/c
+// per radian. Each crosses the pressure arm in fluid.wgsl at a different
+// azimuth and emission time. The broader aureole remains unchanged.
+fn echo(axis:vec2f,node:f32,span:f32,d:f32) -> vec3f {
+  let r = 3.3;
+  let azimuth = bearing(axis.x,axis.y);
+  let delay = (PI+node)*BC/4.0;
+  let elapsed = f.flight.w - delay;
+  let arm = pressureArm(azimuth,r,elapsed);
+  let offset = PI+ARM_RATE*PI*BC/4.0;
+  let angles = arm+vec3f(0.0,offset,2.0*offset);
+  let crest = exp2(22.0*(cos(angles)-vec3f(1.0)));
+
+  // Advect the visible knots forward to sample today's inner gas.
+  var heat = 0.0;
+  if (span<0.017) {
+    let omega = 2.81/(r*sqrt(r));
+    let gas = column(vec2f((azimuth+omega*delay)/TAU,log(r/2.44)/1.89));
+    heat = clamp(2.6*gas.w+1.3*gas.z,-1.0,1.0)*(1.0-smoothstep(0.003,0.017,span));
+  }
+  // Higher orders crowd the critical curve. A hotter, less
+  // red core emerges from within the advancing orange front.
+  let fine = exp2(-0.72*d*d);
+  let echoes = dot(crest.yz,vec2f(1.64,0.92));
+  let bright = 2.6*crest.x+(0.4+0.97*fine)*echoes;
+  let power = clamp(1.03+bright+(0.23+0.42*bright)*heat,0.83,4.33);
+  let tint = mix(vec3f(1.0),vec3f(0.78,1.45,2.48),smoothstep(1.02,2.36,power)*(0.37+0.63*fine));
+  return tint*power-vec3f(1.0);
+}
+
 fn scene(veil:vec4f,ray:vec3f,traced:bool,integrated:LightPath,activePath:bool) -> vec4f {
   let px = 2.0*f.up.w/f.front.w;
   let obs = f.eye.xyz;
@@ -222,14 +288,14 @@ fn scene(veil:vec4f,ray:vec3f,traced:bool,integrated:LightPath,activePath:bool) 
   let parallel = ray-rawDr*radial;
   let tangent = parallel/max(0.000001,length(parallel));
   let sideAngle = radial.z*tangent.x-radial.x*tangent.z;
-  let raw = atan2(length(parallel),-rawDr);
+  let raw = bearing(length(parallel),-rawDr);
   let angle = deflection(sideAngle,raw);
   let dr = -cos(angle);
   let e = invR*sqrt(1.0-invR)/max(0.000001,sin(angle));
   let inward = dr<0.0;
   let impact = 1.0/e;
-  let side = select(-1.0,1.0,radial.y>=0.0);
-  let node = atan2(max(0.000001,abs(radial.y)), -tangent.y*side);
+  var node = 0.0;
+  if (!traced || abs(radial.y)>0.38) { node = equator(radial.y,tangent.y); }
   var beam = integrated;
   if (!traced && activePath) {beam=atlasRay(radial,tangent,e,raw,angle,invR,node);}
   let capture = dot(beam.sky,beam.sky)<0.5;
@@ -243,47 +309,58 @@ fn scene(veil:vec4f,ray:vec3f,traced:bool,integrated:LightPath,activePath:bool) 
   var transmittance = veil.a;
   var direct = veil.a;
   let resolved = resolvedSurface(radial,invR);
+  let width = max(0.0028,abs(dr)*px/(invR*sqrt(1.0-invR)));
+  let delta = abs(impact-BC);
+  let d = delta/width;
   for (var i=0; i<3; i++) {
     let phi = beam.hit[i].w;
     let ir = beam.hit[i].z;
     let r = 1.0/max(0.025,ir);
     let point = beam.hit[i].xy;
+    // Even a dark neighbor contributes to the projected width.
+    // Differentiate before masking crossings outside the disk.
     let fx = dpdx(point);
     let fy = dpdy(point);
-    let spread = max(length(fx),length(fy));
-    // The incoming integral accounts for all crossings on the near side.
-    // Ease into the photosphere near the tangent, or over the poles.
-    let front = 1.0-smoothstep(1.16,1.57,phi);
-    // The two estimates of a first crossing describe the same material.
-    // Add the uncovered fraction once. Multiplying by the partially
-    // blended transmission would expose sky between two opaque estimates.
-    // The remaining nodes are genuinely behind the intervening column.
-    let remaining = mix(transmittance, min(transmittance, 1.0-volume), front);
-    let visible = r>2.32 && r<15.5;
-    // Optically thick crossings carry a resolved surface as well as the
-    // broader atmosphere. Keep the latter alone right on the plane, where
-    // the equatorial node no longer represents a single dominant layer.
-    let near = 1.0-transmittance;
-    var fine = 0.0;
-    if (i==0 && visible && resolved>0.0) {
-      fine = front*resolved*smoothstep(0.18,0.92,bounds(r))*smoothstep(0.33,0.92,near)
-           * (0.27+0.64*smoothstep(0.005,0.02,spread/r));
-    }
-    if (visible && (remaining>0.001 || fine>0.001)) {
-      let shift = sqrt(max(0.0,1.0-1.5*ir)) / (1.0+angularMomentum*ir*sqrt(0.5*ir));
-      let boost = clamp(pow(shift,1.53),0.48,1.83);
-      let beaming = mix(clamp(1.0-0.105*angularMomentum,0.53,1.58),boost,smoothstep(1.55,2.95,phi));
-      let narrow = min(length(fx),length(fy));
-      let footprint = sqrt(spread*max(narrow,0.51*spread));
-      let disk = photosphere(point,r,footprint,angularMomentum,beam.velocity[i]);
-      let unresolved = (1.0-smoothstep(0.11,0.225,abs(impact-BC)))
-                     *smoothstep(PI-0.88,PI-0.36,phi);
-      let attenuate = mix(1.0,0.58,smoothstep(PI-0.055,PI+0.055,phi));
-      let lit = disk.rgb*beaming*attenuate*(1.0-0.997*unresolved);
-      radiance = mix(radiance,near*lit,fine*disk.a);
-      radiance += remaining*lit;
-      transmittance -= remaining*disk.a;
-      if (phi<1.55) {direct=transmittance;}
+    if (emitting(r)) {
+      let spread = max(length(fx),length(fy));
+      // The incoming integral accounts for all crossings on the near side.
+      // Ease into the photosphere near the tangent, or over the poles.
+      let front = 1.0-smoothstep(1.16,1.57,phi);
+      // The two estimates of a first crossing describe the same material.
+      // Add the uncovered fraction once. Multiplying by the partially
+      // blended transmission would expose sky between two opaque estimates.
+      // The remaining nodes are genuinely behind the intervening column.
+      let remaining = mix(transmittance, min(transmittance, 1.0-volume), front);
+      // Optically thick crossings carry a resolved surface as well as the
+      // broader atmosphere. Keep the latter alone right on the plane, where
+      // the equatorial node no longer represents a single dominant layer.
+      let near = 1.0-transmittance;
+      var fine = 0.0;
+      if (i==0 && resolved>0.0) {
+        fine = front*resolved*smoothstep(0.18,0.92,bounds(r))*smoothstep(0.33,0.92,near)
+             * (0.27+0.64*smoothstep(0.005,0.02,spread/r));
+      }
+      if (remaining>0.001 || fine>0.001) {
+        let shift = sqrt(max(0.0,1.0-1.5*ir)) / (1.0+angularMomentum*ir*sqrt(0.5*ir));
+        let boost = clamp(pow(shift,1.53),0.48,1.83);
+        let beaming = mix(clamp(1.0-0.105*angularMomentum,0.53,1.58),boost,smoothstep(1.55,2.95,phi));
+        let narrow = min(length(fx),length(fy));
+        let footprint = sqrt(spread*max(narrow,0.51*spread));
+        let disk = photosphere(point,r,footprint,angularMomentum,beam.velocity[i]);
+        // Bending grows logarithmically near the rim. The brightest
+        // part of a returned annulus spans roughly 1/7 of its distance
+        // to the critical curve. Let the first image taper into the
+        // unresolved ring once it narrows to a single pixel.
+        let spine = smoothstep(4.5,18.0,d)*(1.0-smoothstep(1.46*PI,1.86*PI,phi));
+        let unresolved = (1.0-smoothstep(0.11,0.225,delta))
+                       *smoothstep(PI-0.88,PI-0.36,phi)*select(1.0,1.0-spine,i==1);
+        let attenuate = mix(1.0,0.58,smoothstep(PI-0.055,PI+0.055,phi));
+        let lit = disk.rgb*beaming*attenuate*(1.0-0.997*unresolved);
+        radiance = mix(radiance,near*lit,fine*disk.a);
+        radiance += remaining*lit;
+        transmittance -= remaining*disk.a;
+        if (phi<1.55) {direct=transmittance;}
+      }
     }
   }
 
@@ -293,16 +370,28 @@ fn scene(veil:vec4f,ray:vec3f,traced:bool,integrated:LightPath,activePath:bool) 
     radiance += transmittance*universe(skyRay,dx,dy)*mute;
   }
   if (inward) {
-    let width = max(0.0028,abs(dr)*px/(invR*sqrt(1.0-invR)));
-    let delta = abs(impact-BC);
-    let d = delta/width;
     let core = 1.97*exp(-1.98*d*d)+0.16*exp(-0.36*d*d);
-    let ring = (core+0.087*exp(-delta*20.0))*(1.0-clamp(0.27*angularMomentum,-0.83,0.83));
+    let shell = core+0.087*exp(-delta*20.0);
+    let ring = shell*(1.0-clamp(0.27*angularMomentum,-0.83,0.83));
     // Approximate the unresolved higher images with inner disk light.
-    radiance += spectral(vec3f(1.0,0.744,0.56),3.3,angularMomentum)*ring*f.look.z*direct;
+    var source = vec3f(1.0,0.744,0.56);
+    if (d<3.3 && activePath && invR>0.16 && abs(radial.y)>0.009 && direct>0.005) {
+      // Opposite the first equatorial crossing. The source spans
+      // |y| / |axis|² radians per radian on the limb. Orbital drift
+      // during the flight adds at most omega * BC / c to that factor.
+      let side = select(-1.0,1.0,radial.y>=0.0);
+      let axis = side*(tangent.y*radial.xz-radial.y*tangent.xz);
+      let span = 1.31*px*abs(radial.y)/max(0.000001,length(parallel)*dot(axis,axis));
+      let resolve = smoothstep(0.16,0.25,invR)*smoothstep(0.009,0.056,abs(radial.y))
+                  * smoothstep(0.005,0.08,direct)*(1.0-smoothstep(0.04,0.25,span));
+      let weight = resolve*(1.0-smoothstep(1.6,3.3,d))*core/shell;
+      source *= vec3f(1.0)+weight*echo(axis,equator(radial.y,tangent.y),span,d);
+    }
+    radiance += spectral(source,3.3,angularMomentum)*ring*f.look.z*direct;
   }
-  // Reserve scene alpha for resolved ship coverage in the lens pass.
-  return vec4f(min(radiance,vec3f(22.0,20.8,19.7)),0.0);
+  // Transmit only the far-side light that survives every disk crossing.
+  // The blend clears alpha for the subsequent ship pass.
+  return vec4f(min(radiance,vec3f(22.0,20.8,19.7)),select(transmittance,0.0,capture));
 }
 
 @fragment fn fs(@location(0) uv:vec2f) -> @location(0) vec4f {

@@ -1,3 +1,4 @@
+import type { Fence } from './render/pacing.ts'
 import { makeAtlas } from './geodesics.ts'
 import { buildShip } from './ship.ts'
 
@@ -7,13 +8,18 @@ export const COMPACT_VAPOR_SIZE = 64
 export interface Renderer {
   name: string
   canTrace?: boolean
+  warmStar?: boolean
   submitted?(): Promise<void>
+  fence?: Fence
   resize(width: number, height: number, quality?: string): void
+  prepare(effect: 'star' | 'descent', shadow?: Promise<void>): Promise<void>
+  descend(frame: Float32Array<ArrayBuffer>): void
   draw(
     frame: Float32Array<ArrayBuffer>,
     ship: Float32Array<ArrayBuffer> | null,
     spin?: number,
     trace?: number,
+    tide?: Float32Array<ArrayBuffer>,
   ): void
 }
 

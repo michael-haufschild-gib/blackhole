@@ -31,7 +31,11 @@ fn stir(p: vec3f, drift: vec3f, age: f32, epoch: f32) -> vec4f {
   return textureSampleLevel(vapor,linearRepeat,vec3f(q.x,q.yz+curl),0.0)-vec4f(0.5);
 }
 
-@compute @workgroup_size(8,4,4)
+override azimuths:u32;
+override radii:u32;
+override layers:u32;
+
+@compute @workgroup_size(azimuths,radii,layers)
 fn evolve(@builtin(global_invocation_id) id: vec3u) {
   let CELL = spacing();
   let uv = (vec3f(id)+0.5)*CELL;

@@ -47,14 +47,17 @@ async function passage(compact) {
   }
 
   // Keep the solver running through the approach, then measure every
-  // frame for twelve seconds. Batch six pairs of copies per GPU readback.
+  // frame during the full skim. Batch six pairs of copies per GPU readback.
   const frames = 6
   const buffer = device.createBuffer({
     size: 2 * frames * bytes, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
   })
+  const { hullCover, pullback, seek, idle } = await import('/tests/optics/occlusion.mjs')
   const flight = new Flight()
-  flight.select('surf')
-  const idle = { thrust: 0, strafe: 0, rise: 0, boost: false, yaw: 0, pitch: 0 }
+  // Sample the inward sweep through the plumes from 8.8 to 4.45 Rs,
+  // warming up four seconds before it. Times start at the pullback.
+  const { SKIM_START: start, SKIM_END } = await import('/src/flight/tour.ts')
+  seek(flight, start - 4, 24)
   function advance() {
     flight.update(1 / 24, idle)
     const { frame, ship } = flight.frame(canvas.width / canvas.height, canvas.height, [1, 1, 1, 1])
@@ -63,7 +66,7 @@ async function passage(compact) {
   }
   for (let i = 0; i < 96; i++) advance()
   const results = []
-  for (let batch = 0; batch < 48; batch++) {
+  for (let batch = 0; batch < (SKIM_END - start) * 24 / frames; batch++) {
     const ships = []
     for (let i = 0; i < frames; i++) {
       ships.push(advance().slice())
@@ -89,40 +92,43 @@ async function passage(compact) {
   }
   buffer.destroy()
   const { strandCover } = await import('/tests/optics/strands.mjs')
+  seek(flight, start + 1, 24)
   const layers = await strandCover(gpu, scene, device, flight)
-  const { hullCover, pullback } = await import('/tests/optics/occlusion.mjs')
   const { cover, deck } = await hullCover(gpu, canvas, flight, near, device, sampleHull)
   // Read scene alpha before the steering probes resize and release it.
   const departure = await pullback(flight, gpu, scene, device)
   const { continuity } = await import('/tests/optics/continuity.mjs')
   const { curtains } = await import('/tests/optics/curtain.mjs')
+  const { approach } = await import('/tests/optics/approach.mjs')
   const { flicker } = await import('/tests/optics/flicker.mjs')
   const { lookaround } = await import('/tests/optics/lookaround.mjs')
   const { sky } = await import('/tests/optics/sky.mjs')
-  const { limb } = await import('/tests/optics/limb.mjs')
+  const { limb, returningLight } = await import('/tests/optics/limb.mjs')
   const { checkProjection } = await import('/tests/optics/projection.mjs')
   if (!compact) {
     const { checkTransition } = await import('/tests/optics/kerr.mjs')
     checkTransition(gpu, canvas)
   }
   return {
-    rows: results, cover, deck, layers, shifted: continuity(gpu, canvas), sheets: curtains(gpu, canvas),
+    start, rows: results, cover, deck, layers, shifted: continuity(gpu, canvas), sheets: curtains(gpu, canvas),
+    approach: approach(gpu, canvas),
     motion: flicker(gpu, canvas),
     down: lookaround(gpu, canvas),
     projection: await checkProjection(device, compact),
     sky: sky(gpu, canvas),
     limb: limb(gpu, canvas),
+    light: returningLight(gpu, canvas),
     pullback: departure,
   }
 }
 
-function analyze(rows) {
+function analyze(rows, start) {
   const table = []
   for (let i = 0; i < rows.length; i += 6) {
     const slice = rows.slice(i, i + 6)
     const average = key => +(slice.reduce((total, row) => total + row[key], 0) / slice.length).toFixed(3)
     table.push({
-      time: 4 + i / 24, hull: average('hull'), lowest: +Math.min(...slice.map(r => r.hull)).toFixed(3),
+      time: start + i / 24, hull: average('hull'), lowest: +Math.min(...slice.map(r => r.hull)).toFixed(3),
       light: average('light'), left: average('left'), right: average('right'), above: average('above'), sky: average('sky'),
     })
   }
@@ -154,11 +160,11 @@ function analyze(rows) {
 function checkCover(cover) {
   console.table(cover)
   for (let i = 0; i < cover.length; i += 2) {
-    const free = cover[i], surf = cover[i + 1]
-    assert.ok(Math.abs(free.T - surf.T) < 0.01, 'Flight mode changed local gas density at h/r=' + free.height)
+    const far = cover[i], near = cover[i + 1]
+    assert.ok(Math.abs(far.T - near.T) < 0.01, 'Near-disk blend changed local gas density at h/r=' + far.height)
   }
-  const clear = cover[0], dark = cover.find(row => row.surf === 0 && row.height === 0)
-  assert.ok(clear.T > 0.95 && dark.T < 0.25, 'Missing near-side absorption in Free flight')
+  const clear = cover[0], dark = cover.find(row => row.proximity === 0 && row.height === 0)
+  assert.ok(clear.T > 0.95 && dark.T < 0.25, 'Missing near-side absorption at the midplane')
   for (const source of ['hull', 'engines']) {
     assert.ok(clear[source] > 0, 'Missing reference ' + source)
     assert.ok(dark[source] < clear[source] * 0.6, source + ' shines through optically thick gas')
@@ -189,8 +195,19 @@ try {
   console.table(result.limb)
   for (const row of result.limb) {
     const where = ' on the ' + row.pose + ' arc at t=' + row.time
+    if (row.pose === 'secondary') {
+      assert.ok(row.detail > 42 && row.across > 27 && row.error < 0.031, 'Clipped or flickering return image' + where)
+      continue
+    }
     assert.ok(row.half < 2.8 && row.spikes < 0.023, 'Unresolved lines shimmer during a half-pixel pan' + where)
     assert.ok(row.light > 93 && row.light < 223 && row.detail + row.across > 9, 'Missing lensed hot gas' + where)
+  }
+  console.table(result.light)
+  for (const { time, crest, echo, third, quiet, inside } of result.light) {
+    const where = ' on the critical curve at t=' + time
+    assert.ok(crest > quiet + 55, 'Lost orbiting pressure front' + where)
+    assert.ok(echo > quiet + 40 && third > quiet + 24, 'Missing or mistimed returning light' + where)
+    assert.ok(inside < 30, 'Light spilled into the shadow' + where)
   }
   checkCover(cover)
   for (const {tick, span, expected} of result.pullback) {
@@ -198,28 +215,41 @@ try {
       `Hull clipped at tour frame ${tick}, expected ${expected} px, got ${span} px`)
   }
   console.table(projection)
-  for (const {time, yaw, total, ratio} of projection) {
+  for (const {time, yaw, total, ratio, blue, quiet} of projection) {
+    if (quiet !== undefined) assert.ok(blue > 1.28 * quiet, 'Lost the moving front at t=' + time)
     assert.ok(total > 1 && ratio < 0.0001, `Plasma strip folded over at yaw ${yaw}°, t=${time}. Inverted fraction ${ratio}`)
   }
+  analyze(rows, result.start)
   console.table(deck)
   // A submerged, outward vertical ray crosses roughly half a scale
   // height of dense material. Horizontal rays (checkCover) stay in it.
   for (const row of deck) {
     assert.ok(row.side ? row.T > 0.7 : row.T < 0.6, 'Incorrect optical depth looking down at t=' + row.time + ', side=' + row.side)
   }
-  analyze(rows)
   console.table(layers)
   assert.ok(layers.some(row => row.clear > 1), 'Missing coronal strand emission')
   assert.ok(layers.every(row => row.blocked === 0), 'Foreground gas failed to hide distant coronal strands')
   // Overlapping triangle strips add in half precision. Different tile
   // execution orders can round a few pixels differently between draws.
   assert.ok(layers.every(row => Math.abs(row.free - row.clear) <= 0.00005 * row.clear),
-    'Mode switch changed emission in a fixed gas column')
+    'Near-disk blend changed emission in a fixed gas column')
   console.table(sheets)
   const average = sheets.reduce((s, row) => s + row.alignment, 0) / sheets.length
   assert.ok(average < 0.18, 'Vertical sheets visible along the orbital flow at 7.6 Rs, correlation=' + average)
   assert.ok(sheets.every(row => row.contrast > 16), 'Missing small-scale contrast in the outer disk')
   assert.ok(sheets.every(row => row.error < 0.25), 'Plasma shimmers during pan along the disk at 7.6 Rs')
+  console.table(result.approach)
+  for (const { upper, radius, flashes, peak, detail, motion } of result.approach) {
+    const where = ' on approach at ' + radius + ' Rs'
+    if (radius < 6.8) {
+      assert.ok(peak < (radius < 5.4 ? 0.0013 : 0.004), 'A nearby fold flashed for one frame' + where)
+      assert.ok(detail > 12 && motion > 1.7, 'Near-field structure lost to smoothing' + where)
+      continue
+    }
+    const threshold = upper ? 0.004 : radius > 10 ? 0.001 : 0.012
+    assert.ok(flashes < threshold, 'Bright plasma flicker' + where)
+    assert.ok(detail > (upper ? 26 : 8) && motion > 1.5, 'Missing moving eddies' + where)
+  }
   console.table(motion)
   for (const fps of [60, 30]) {
     const frames = motion.filter(row => row.fps === fps)
@@ -229,9 +259,9 @@ try {
   }
   console.table(down)
   const spikes = key => down.reduce((sum, row) => sum + row[key], 0) / down.length
-  assert.ok(spikes('fast') < 0.055 && spikes('slow') < 0.13, 'Rapid flashing on steep turns in Surf')
+  assert.ok(spikes('fast') < 0.055 && spikes('slow') < 0.13, 'Rapid flashing on steep turns over the disk')
   for (const row of down) {
-    const angle = ' in Surf looking ' + row.pitch + '° down at yaw ' + row.yaw + '°, t=' + row.time
+    const angle = ' looking ' + row.pitch + '° down at yaw ' + row.yaw + '°, t=' + row.time
     assert.ok(row.mean > 54 && row.mean < 200 && row.light > 0.012, 'Disk lost its hot interior' + angle)
     assert.ok(row.sigma > 22 && row.detail > 7 && row.across > 7, 'Missing fine plasma structure' + angle)
     assert.ok(row.error < 0.25, 'Plasma shimmers during pan' + angle)
@@ -239,7 +269,7 @@ try {
   }
   console.table(shifted)
   for (const row of shifted) {
-    const at = ' in ' + (row.surf ? 'Surf' : 'Free at 2.72 Rs') + ', t=' + row.time + ' seconds'
+    const at = ' at ' + (row.low ? '8.8 Rs' : '2.72 Rs') + ', t=' + row.time + ' seconds'
     assert.ok(row.error < 0.25, 'Plasma shimmers during one-pixel pan' + at + ', error=' + row.error)
     assert.ok(row.detail > 6 && row.across > 9, 'Filtered away local plasma texture' + at)
   }

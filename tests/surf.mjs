@@ -1,3 +1,5 @@
+import { lowPass } from './optics/poses.mjs'
+
 // Observe the two gas integrals and the fully composited scene before
 // bloom. Their sizes and allocation order can change independently.
 export function captureVolumes(renderer, image) {
@@ -18,7 +20,7 @@ export function captureVolumes(renderer, image) {
   const disk = targets.get('Disk integral')
   const near = targets.get('Gas to hull')
   if (!disk || !near || disk.width !== near.width || disk.height !== near.height) {
-    throw Error('Expected matching foreground and full disk textures for Disk Surf')
+    throw Error('Expected matching foreground and full disk textures')
   }
   return { device, disk, near, scene: targets.get('Scene radiance') }
 }
@@ -74,20 +76,16 @@ function measure(a, b, w, h, sums) {
   }
 }
 
-export async function testSurf(flight, w, h, capture, readVolume) {
+export async function testSurf(w, h, capture, readVolume) {
   let maxTransmission = 0
-  const idle = { thrust: 0, strafe: 0, rise: 0, boost: false, yaw: 0, pitch: 0 }
   const sums = { along: 0, across: 0, parallax: 0, count: 0 }
-  flight.select('surf')
   // Average across six phases after the approach, including different banks.
-  for (let i = 1; i <= 14 * 60; i++) {
-    flight.update(1 / 60, idle)
-    if (i < 4 * 60 || i % 120) continue
-    const { frame } = flight.frame(w / h, h, [1, 1, 1, 1])
-    const a = capture(flight.time, frame)
+  for (const time of [4, 6, 8, 10, 12, 14]) {
+    const frame = lowPass(time, w, h)
+    const a = capture(frame[23], frame)
     maxTransmission = Math.max(maxTransmission, await readVolume())
     shift(frame)
-    measure(a, capture(flight.time, frame), w, h, sums)
+    measure(a, capture(frame[23], frame), w, h, sums)
   }
   return { maxTransmission, contrastRatio: sums.along / sums.across, parallax: sums.parallax / sums.count }
 }

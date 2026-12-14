@@ -1,5 +1,5 @@
 import { Lens } from '../../src/render/lens.ts'
-import { Flight } from '../../src/flight.ts'
+import { fixedPose } from './poses.mjs'
 import scene from '../../src/space.wgsl?raw'
 import solver from '../../src/shaders/kerr.wgsl?raw'
 
@@ -140,11 +140,8 @@ export function checkTransition(gpu, canvas) {
     h = (canvas.height = 560)
   gpu.resize(w, h, 'Auto')
   const ctx = new OffscreenCanvas(w, h).getContext('2d', { willReadFrequently: true })
-  for (const pose of ['orbit', 'flyby', 'inclined', 'grazing']) {
-    const flight = new Flight()
-    flight.preset(pose, w / h)
-    const { frame } = flight.frame(w / h, h, [1, 1, 1, 1])
-    frame[32] = 0
+  for (const pose of ['tilted', 'offset', 'inclined', 'tangent']) {
+    const frame = fixedPose(pose, 0, w, h)
     const render = (spin, weight) => {
       gpu.draw(frame, null, spin, weight)
       ctx.drawImage(canvas, 0, 0)

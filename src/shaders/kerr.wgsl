@@ -95,11 +95,15 @@ fn traceKerr(radial:vec3f,ray:vec3f,R:f32,a:f32)->LightPath {
         if (m==1) {
           trace.sky=normalize(pos);
         } else if(hit.w>0.0 && hit.w<horizon) {
-          let vel=(v+s*(2.0*p+3.0*s*l))/h;
-          let speed=spinY(vel.xyz,rot)+dragRate(hit.w,k)*cross(y,pos);
           let phi=(f32(j)+s)*h*sqrt(max(0.0,b));
           trace.hit[n]=vec4f(pos.xz*0.5/hit.w,2.0*hit.w,phi);
-          trace.velocity[n]=hit.w*speed-vel.w*pos;
+          // Keep all positions for screen derivatives. Velocity is only
+          // used when a crossing lies within the photosphere.
+          if (emitting(1.0/(2.0*hit.w))) {
+            let vel=(v+s*(2.0*p+3.0*s*l))/h;
+            let speed=spinY(vel.xyz,rot)+dragRate(hit.w,k)*cross(y,pos);
+            trace.velocity[n]=hit.w*speed-vel.w*pos;
+          }
           n++;
         }
       }
@@ -113,27 +117,23 @@ fn traceKerr(radial:vec3f,ray:vec3f,R:f32,a:f32)->LightPath {
   return trace;
 }
 
-// On a stable frame this loop runs once. Retire the longest rays near
-// the center first, so tracing costs fall during Auto's transition.
-// Evaluate the two paths together in a soft band, blending radiance
-// rather than displacing stars and hot spots between the two solutions.
+// Keep the two calls to scene specialized to their own solver.
+// At full weight only Kerr contributes. During Auto's transition,
+// retire the long central rays first and blend radiance in a soft band.
 @fragment fn spinning(@location(0) uv:vec2f) -> @location(0) vec4f {
   let ray=sight(uv);
   let R=length(f.eye.xyz);
   let veil=incomingGas(uv);
   let visible=needsPath(veil);
+  var path:LightPath;
   let p=uv-vec2f(0.5);
   let delay=0.76*min(1.0,2.25*dot(p,p));
   let quick=smoothstep(delay,delay+0.24,1.0-f.spin.w);
-  var color=vec4f(0.0);
-  let count=select(1,2,f.spin.w<1.0);
-  for (var i=0;i<count;i++) {
-    let traced=i==0;
-    let weight=select(quick,1.0-quick,traced);
-    var path:LightPath;
-    let activeRay=weight>0.0 && visible;
-    if (traced && activeRay) {path=traceKerr(f.eye.xyz/R,ray,2.0*R,f.spin.z);}
-    color+=weight*scene(veil,ray,traced,path,activeRay);
-  }
-  return color;
+  let trace=visible && quick<1.0;
+  if (trace) {path=traceKerr(f.eye.xyz/R,ray,2.0*R,f.spin.z);}
+  let primary=scene(veil,ray,true,path,trace);
+  if (f.spin.w>=1.0) {return primary;}
+  var empty:LightPath;
+  let fallback=scene(veil,ray,false,empty,visible && quick>0.0);
+  return primary*(1.0-quick)+quick*fallback;
 }

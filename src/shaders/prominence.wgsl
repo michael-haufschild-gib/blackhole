@@ -19,6 +19,9 @@ struct Camera {
 @group(0) @binding(7) var fluid: texture_2d<f32>;
 fn transport(uv:vec3f) -> vec4f { return vec4f(0.0); }
 const TAU = 6.28318530718;
+
+// #include "pressure.wgsl"
+
 // Strip and instance layout shared with render/flow.ts.
 const SEGMENTS = 48u;
 const KNOTS = 4u;
@@ -27,6 +30,7 @@ struct Strand {
   @builtin(position) clip: vec4f,
   @location(0) params: vec4f,
   @location(1) light: vec3f,
+  @location(2) sweep: f32,
 }
 
 fn random(seed: vec3f) -> vec3f {
@@ -39,23 +43,28 @@ fn project(dir:vec3f) -> vec3f {
   return vec3f(dot(dir,f.right.xyz),dot(dir,f.up.xyz),dot(dir,f.front.xyz));
 }
 
-@vertex fn vs(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> Strand {
-  let kill = Strand(vec4f(-2.0,0.0,0.0,1.0),vec4f(0.0),vec3f(0.0));
+@vertex fn vs(@builtin(vertex_index) slot: u32, @builtin(instance_index) instance: u32) -> Strand {
+  let kill = Strand(vec4f(-2.0,0.0,0.0,1.0),vec4f(0.0),vec3f(0.0),0.0);
   let time = f.flight.w;
   let rEye = length(f.eye.xyz);
   let azimuth = atan2(f.eye.x,f.eye.z);
-  let group = instance%288u;
-  let indexInGroup = instance/288u;
+  // The CPU removes only a prefix (eye beyond 5 Rs) or suffix
+  // (eye within 5 Rs). In between, all sixteen bands are visible.
+  let vertex = slot%128u;
+  let skipped = slot/128u;
+  let first = select(0u,skipped,dot(f.eye.xz,f.eye.xz)>25.0);
+  let rows = 16u-skipped;
+  let indexInGroup = instance/(18u*rows);
   // One strip per strand. The next draw starts at the following
   // vertex and uses four corners for each entrained knot of plasma.
   let knot = vertex>=2u*(SEGMENTS+1u);
   let strand = select(indexInGroup,indexInGroup/KNOTS,knot);
-  let band = f32(group/18u);
+  let band = f32(first+instance/18u-indexInGroup*rows);
   // Follow 18 of 64 sectors spanning the observer. The -9/+9 handoff
   // is outside the visible radius. Hash wrapped indices, never eye space.
   let r0 = 3.4*exp(0.085*band);
   let spin = time*2.81/(r0*sqrt(r0));
-  let index = floor(64.0*(azimuth-spin)/TAU)+f32(group%18u)-8.0;
+  let index = floor(64.0*(azimuth-spin)/TAU)+f32(instance%18u)-8.0;
   let sector = index-64.0*floor(index/64.0);
   let key = vec3f(sector,band,17.0);
   let seed = random(key);
@@ -86,6 +95,18 @@ fn project(dir:vec3f) -> vec3f {
             * (1.0-smoothstep(13.2,16.0,rEye));
   if (power<0.003) {return kill;}
 
+  // The foot of each hot loop crosses the same two moving
+  // pressure ridges as the fluid directly underneath. The lift
+  // follows the shock with a short delay, then subsides.
+  let pattern = vec2f(pressureArm(angle,r,time),pressureWave(angle,r,time));
+  let slip = vec2f(ARM_RATE,WAVE_RATE)-vec2f(omega);
+  let zone = exp2(-0.12*(r-5.8)*(r-5.8));
+  let pulse = vec2f(1.0,0.81*f.optics.w)*zone;
+  let lightNow = dot(pulse,exp2(vec2f(33.0,21.0)*(cos(pattern)-vec2f(1.0))));
+  let past = pattern+slip*(0.33+0.24*parcel.z);
+  let liftNow = dot(pulse,exp2(vec2f(19.0,15.0)*(cos(past)-vec2f(1.0))));
+  let charge = vec2f(lightNow,liftNow);
+  let response = charge/(vec2f(0.85)+0.28*charge);
   let ray = random(vec3f(sector+19.0,band+4.0,f32(strand)+0.71));
   let fleck = vec3f(0.37,0.88,0.77)*f32(indexInGroup%KNOTS);
   let spark = random(ray*vec3f(659.0,433.0,391.0)+fleck);
@@ -101,7 +122,7 @@ fn project(dir:vec3f) -> vec3f {
   let size = 0.56+0.44*parcel.z;
   let span = mix((0.037+0.035*parcel.x)*size*(1.0+0.52*spread.x),
                  (0.037+0.066*seed.z)*(1.0+0.62*spread.x),arch);
-  let uplift = 0.83*(parcel.y-0.5)+1.0;
+  let uplift = (0.83*(parcel.y-0.5)+1.0)*(1.0+0.34*arch*response.y);
   let lift = uplift*mix((0.010+0.041*age)*size*(1.0+0.83*spread.z),
                  (0.016+0.054*parcel.z+0.044*age)*(0.94+0.53*spread.z),arch);
   let lean = (0.043+0.086*arch)*(parcel.y-0.5);
@@ -153,7 +174,7 @@ fn project(dir:vec3f) -> vec3f {
   let across = vec2f(-d.y,d.x)*inverseSqrt(max(1e-12,dot(d,d)));
   let edge = f32(vertex&1u)*2.0-1.0;
   let widthScale = mix(0.0018+0.0045*ray.y*ray.y,0.0036+0.0079*ray.y*ray.y,arch);
-  let targetWidth = max(widthScale*size*r*1.54*(0.71+0.64*top+0.23*sin(twist)),9.0*f.up.w*q.z/f.front.w);
+  let targetWidth = max(widthScale*size*r*(1.54+0.12*response.y)*(0.71+0.64*top+0.23*sin(twist)),9.0*f.up.w*q.z/f.front.w);
   let rate = length(d)/max(0.001,q.z);
   // At a projected cusp even a correctly oriented normal can make
   // neighboring strip edges cross. Bound width by local turn radius
@@ -185,7 +206,8 @@ fn project(dir:vec3f) -> vec3f {
   let mid = point+f.eye.xyz;
   let h = abs(mid.y)/max(length(mid.xz),0.1);
   let depth = max(0.0,length(delta)-0.068*rEye)*exp2(-1.32*h*h/(0.018*0.018));
-  let transmission = power*exp2(-2.8*depth)*f.look.z;
+  let crestLight = response.x*(0.32+0.68*top)*(0.57+0.43*excitation);
+  let transmission = power*exp2(-2.8*depth)*f.look.z*(1.0+1.47*crestLight);
   let wave = 0.53+0.459*sin(14.8*x+6.1*ray.z-15.2*age+1.41*cos(twist));
   let shine = mix(1.0,1.41*wave*smoothstep(0.18,0.31,q.z/r),arch);
   let carried = x+0.68-1.8*age+0.51*(seed.y-0.5);
@@ -196,13 +218,25 @@ fn project(dir:vec3f) -> vec3f {
   if (knot) {
     let glow = survival*smoothstep(0.010,0.025,altitude+plume.y)*top*smoothstep(0.064,0.112,q.z/r);
     let hot = spark.z*spark.z*spark.z;
-    let value = transmission*glow*(0.07+16.97*hot)*(0.21+0.88*wave);
-    return Strand(clip,vec4f(coords,-1.0,0.0),mix(vec3f(1.0,0.323,0.15),vec3f(0.99,0.89,0.86),spark.z)*value);
+    let value = transmission*(1.0-0.37*crestLight)*glow*(0.07+16.97*hot)*(0.21+0.88*wave);
+    return Strand(clip,vec4f(coords,-1.0,0.0),mix(vec3f(1.0,0.323,0.15),vec3f(0.99,0.89,0.86),spark.z)*value,0.0);
   }
+  // Perpendicular orbital travel as a fraction of the local half
+  // width in a 1/60 s exposure. The same bend used for the projected
+  // tangent keeps the estimate valid even at a foreshortened cusp.
+  let drive = omega*((1.0+radialOffset)*tangent-along*radial);
+  let velocity = vec3f(drive.x,0.0,drive.y);
+  let adjust = dot(velocity,axis)*(1.0-k)+1.5*dot(transverse,velocity)/(rEye*rEye);
+  let motion = project(velocity*k+adjust*axis);
+  let sweep = dot(across,motion.xy*q.z-q.xy*motion.z);
+  let travel = abs(sweep)*r/(60.0*max(0.00001,width*q.z));
+  let exposure = smoothstep(0.018,0.16,travel);
   let intensity = (0.61+1.04*spray)*survival*shine*transmission*visibility
                 * taper*(0.17+ray.x*ray.x)*breakup*1.46;
   let tint = mix(vec3f(1.0,0.21,0.043),vec3f(1.0,0.53,0.29),excitation*ray.z);
-  return Strand(clip,vec4f(edge,u,age,ray.x+seed.y),mix(tint,vec3f(1.0,0.49,0.32),arch*0.78)*intensity);
+  let hue = mix(tint,vec3f(1.0,0.49,0.32),arch*0.78);
+  let hot = mix(hue,vec3f(0.65,1.0,1.52),smoothstep(0.09,0.90,crestLight));
+  return Strand(clip,vec4f(edge,u,age,ray.x+seed.y),hot*intensity,exposure);
 }
 
 @fragment fn fs(s:Strand) -> @location(0) vec4f {
@@ -222,18 +256,18 @@ fn project(dir:vec3f) -> vec3f {
   let phase = s.params.w;
   let age = s.params.z;
   let w = s.params.x;
-  let uv = vec3f(phase+1.12*t-0.49*age,0.12*w,phase+0.098*age+0.16*t);
+  let uv = vec3f(phase+1.12*t-0.49*age,0.103*w,phase+0.098*age+0.242*t);
   // Match the turbulence bandwidth to the projected width. Preserve
   // subpixel energy without letting the narrow cores break into dots.
-  let lod = log2(max(1.0,max(0.092*width,0.8848*gradient)*f32(textureDimensions(vapor).x)));
+  let lod = log2(max(1.0+1.43*s.sweep,max(0.099*width,1.04*gradient)*f32(textureDimensions(vapor).x)));
   let flow = textureSampleLevel(vapor,linearRepeat,uv,lod)-vec4f(0.5);
-  let sub = textureSampleLevel(vapor,linearRepeat,4.3*uv+0.094*flow.yzx,lod+0.55)-vec4f(0.5);
+  let sub = textureSampleLevel(vapor,linearRepeat,4.3*uv+0.076*flow.yzx,lod+0.61+0.49*s.sweep)-vec4f(0.5);
   let edge = w+1.18*flow.y+0.21*sub.z;
   let filament = flow.x+0.59*sub.w+0.63*edge;
-  let current = exp2(-61.2*filament*filament);
+  let current = exp2(-48.2*filament*filament);
   let d = edge*edge;
-  let heat = (10.2*flow.x+7.4*sub.y+5.2*sub.w+4.4*flow.w)*1.12+3.54*(current-0.41);
-  let strength = 0.98*exp2(clamp(heat-1.39,-10.0,5.3))*(1.0-smoothstep(0.57,1.0,abs(w)));
+  let heat = (12.3*flow.x+6.17*sub.y+5.2*sub.w+4.4*flow.w)*1.12+3.54*(current-0.41);
+  let strength = 0.98*exp2(clamp(heat-1.35+0.8*s.sweep,-10.0,5.3))*(1.0-smoothstep(0.57,1.0,abs(w)));
   let aa = inverseSqrt(1.0+65.0*width*width);
   let falloff = 0.46*aa*exp2(-77.0*aa*aa*d)+0.4*exp2(-6.4*d);
   let diffuse = 0.122*exp2(-6.2*w*w+6.6*flow.z);

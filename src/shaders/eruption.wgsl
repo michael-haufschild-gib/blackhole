@@ -1,13 +1,13 @@
 // Advect folded magnetic reversals with the gas. Adjacent current
 // sheets compress opposite sides. Destructive interference weakens
 // the field as radial shear breaks up a patch and another emerges.
-fn eruption(uv:vec2f,r:f32,h:f32,base:vec4f,air:vec4f,level:f32,
+fn eruption(uv:vec2f,orbit:Orbit,h:f32,base:vec4f,air:vec4f,level:f32,
             weight:f32,step:vec3f,aligned:f32,steep:f32) -> vec4f {
   let z = abs(h);
   let t = f.flight.w;
   let lift = sign(h)*air.z;
-  let s = currents(uv.y);
-  let drift = 8.4*2.81/(r*sqrt(r));
+  let s = orbit.stream;
+  let drift = 8.4*2.81/orbit.scale;
   let spin = TAU*uv.x - drift*s.phase;
   let coords = vec3f(4.0*uv.x-0.31*uv.y,1.76*uv.y+0.36*z,1.52*z)+0.024*air.xyw;
   let speed = vec3f(4.0*drift/TAU,-0.034,0.06);
@@ -20,6 +20,10 @@ fn eruption(uv:vec2f,r:f32,h:f32,base:vec4f,air:vec4f,level:f32,
   let launch = smoothstep(-0.21,0.40,pressure+1.53*field.x+0.78*field.w);
   let top = 0.024+0.044*launch+0.095*field.z;
   let life = smoothstep(0.004,0.018,z)*(1.0-smoothstep(max(0.01,top*0.40),max(0.03,top+0.017),z));
+  // Both remaining fade factors are at most one. Reject faint
+  // layers at the radial or vertical edge before resolving the waves.
+  let visible = life*weight;
+  if (visible<0.001) {return vec4f(0.0);}
   let fold = z*(1.72-9.43*z+2.48*field.z)+0.081*field.y+0.012*air.w+0.011*base.z;
   let reversal = sin(26.0*(spin-vec2f(0.46*uv.y+fold)) + 2.13*s.seed);
   // The ages differ by half a cycle. Two opposing waves would
@@ -35,9 +39,10 @@ fn eruption(uv:vec2f,r:f32,h:f32,base:vec4f,air:vec4f,level:f32,
   let span = 26.0*dot(step,vec3f(1.0,drift*turn-0.46/1.89,-tilt));
   // Broaden a crossing by its travel through the exposure. The same
   // factor in optical depth conserves the integrated mass of a front.
-  let exposure = aligned*shutterTravel(r);
+  let travel = cameraTravel();
+  let exposure = max(aligned,0.98*travel)*orbit.shutter;
   let focus = inverseSqrt(1.0+5.1*span*span+0.73*exposure);
-  let fade = life*weight*coherence*(1.0-smoothstep(0.33,0.67,abs(delta)*focus));
+  let fade = visible*coherence*(1.0-smoothstep(0.33,0.67,abs(delta)*focus));
   if (fade<0.001) {return vec4f(0.0);}
 
   // Work in the frame of the moving fold. Squash the gas across the
@@ -46,7 +51,7 @@ fn eruption(uv:vec2f,r:f32,h:f32,base:vec4f,air:vec4f,level:f32,
   // A second, co-rotating mode breaks up the long projected ribs.
   // Both phases advance at the gas velocity, including the overlap.
   let wave = sin(53.0*spin+4.72*s.seed+6.91*uv.y+3.6*field.x+3.17*field.w);
-  let roll = mix(wave.y,wave.x,s.mixWeight)*s.gain*(1.0-0.8*exposure);
+  let roll = mix(wave.y,wave.x,s.mixWeight)*s.gain*(1.0-(0.8+0.19*travel)*exposure);
   let p = vec3f(0.064*delta*focus+0.37*field.x+0.29*field.z+0.69*z,
                  6.99*uv.y-0.82*z,rise)
          +vec3f(0.091,0.021,-0.051)*roll+0.11*field.xzw+0.024*air.xwy;
@@ -74,6 +79,6 @@ fn eruption(uv:vec2f,r:f32,h:f32,base:vec4f,air:vec4f,level:f32,
   let flux = 4.4*eddy.y+3.76*eddy.w+2.03*pressure+4.86*shock-4.28*shadow+trace+10.13*lane-4.64+1.41*sheet;
   let color = mix(thermal(flux-0.81),vec3f(0.63,0.81,1.0),0.025+0.14*launch*shock);
   let source = exp2(clamp(flux,-8.0,4.84))*color;
-  let tau = (79.0/r)*fade*rho*focus;
+  let tau = (79.0/orbit.radius)*fade*rho*focus;
   return vec4f(source*tau,tau);
 }

@@ -14,13 +14,14 @@ const server = await createServer({
 const gl = process.argv.includes('--gl')
 const mobile = process.argv.includes('--phone')
 const rounds = Number(process.env.ROUNDS || 9)
-const cases = (process.env.VIEWS || 'orbit,edge,wide,surf').split(',')
+const cases = (process.env.VIEWS || 'start,edge,wide,low').split(',')
 const errors = []
 let browser
 
 async function setup({ w, h, gl, quality }) {
-  const [{ Flight }, { loadAssets }, backend] = await Promise.all([
+  const [{ Flight }, { loadAssets }, backend, { TOUR_LEAD_IN, SKIM_START }] = await Promise.all([
     import('/src/flight.ts'), import('/src/renderer.ts'), gl ? import('/src/gl.ts') : import('/src/gpu.ts'),
+    import('/src/flight/tour.ts'),
   ])
   const canvas = document.createElement('canvas')
   canvas.width = w
@@ -42,7 +43,7 @@ async function setup({ w, h, gl, quality }) {
     else await profile.drain()
   }
   const flight = new Flight()
-  const move = { thrust:0, strafe:0, rise:0, yaw:0, pitch:0, boost:false }
+  const move = { thrust:0, turn:0, rise:0, yaw:0, pitch:0, boost:false }
   const look = [1, 1, 1, 1]
   function draw() {
     flight.update(1 / 60, move)
@@ -58,11 +59,30 @@ async function setup({ w, h, gl, quality }) {
     const ms = (performance.now() - begin) / count
     return { cpu, ms }
   }
-  window.stage = (view) => {
-    if (!flight.preset(view, w/h)) throw Error('Unknown benchmark view: ' + view)
-    for (let i=0; i<240; i++) flight.update(1/60, move)
-    if ((view === 'grazing' || view === 'free') && flight.mode !== 'free') throw Error(view+' measured as '+flight.mode)
-    if (view === 'tour' && !flight.touring) throw Error('tour benchmark has no active director')
+  // The level Pilot shot benchmarks the lens without a star event.
+  // The low pass samples real moving gas and the Tour's chase camera.
+  const shots = {
+    start: { preset: 'start' },
+    edge: { preset: 'star', camera: 'Pilot' },
+    wide: { preset: 'start', camera: 'Wide' },
+    pilot: { preset: 'start', camera: 'Pilot' },
+    low: { preset: 'tour', time: TOUR_LEAD_IN + SKIM_START + 2 },
+    tour: { preset: 'tour', time: TOUR_LEAD_IN + 5 },
+    free: { preset: 'free' },
+  }
+  function verify(view, shot) {
+    if (shot.preset !== 'star' && flight.mode !== shot.preset) throw Error(view + ' measured as ' + flight.mode)
+    if (flight.camera !== (shot.camera ?? 'Chase')) throw Error(view + ' measured with ' + flight.camera)
+    if (shot.preset === 'tour' && !flight.touring) throw Error('Tour benchmark has no active director')
+    const skimming = flight.radius < 9 && Math.abs(flight.position[1]) < 0.3 && flight.surf > 0.99
+    if (view === 'low' && !skimming) throw Error('Missed the low pass over the disk')
+  }
+  window.stage = view => {
+    const shot = shots[view]
+    if (!shot || !flight.preset(shot.preset, w / h)) throw Error('Unknown benchmark view: ' + view)
+    if (shot.camera) flight.camera = shot.camera
+    for (let i = 0; i < 60 * (shot.time ?? 4); i++) flight.update(1 / 60, move)
+    verify(view, shot)
     return { mode: flight.mode, camera: flight.camera, radius: flight.radius }
   }
   draw()

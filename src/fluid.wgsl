@@ -8,6 +8,9 @@ struct FlowTime { clock: vec4f }
 @group(0) @binding(4) var bilinear: sampler;
 @group(0) @binding(6) var vapor: texture_3d<f32>;
 const TAU = 6.28318530718;
+
+// #include "shaders/pressure.wgsl"
+
 fn spacing() -> vec2f { return 1.0/vec2f(textureDimensions(prior)); }
 
 fn readState(p:vec2f) -> vec4f {
@@ -37,8 +40,8 @@ fn replenish(angle:f32,r:f32,omega:f32,epoch:f32,age:f32) -> vec4f {
   let r = 2.44*exp(1.89*uv.y);
   let angle = uv.x*TAU;
   let omega = 2.81 / (r*sqrt(r));
-  let arm = angle - 0.247*time - 1.86*log(0.23*r) - 0.83;
-  let wave = angle - 0.369*time - 2.8272*log(0.23*r) + 0.45;
+  let arm = pressureArm(angle,r,time);
+  let wave = pressureWave(angle,r,time);
   let pressureFront = exp2(11.0*(cos(arm)-1.0));
   let pulse = exp2(7.0*(cos(wave)-1.0))*surge;
   let source = (pressureFront+0.35*pulse)*exp2(-0.12*(r-5.8)*(r-5.8));

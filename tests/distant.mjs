@@ -35,16 +35,16 @@ async function distant(compact) {
   const times = [0, 2.3, 5.4, 8.4]
   const views = [0, .04, .092, -.092, .25, -.25, .48, -.48].map(angle => ({ observer: 72, angle }))
   for (const observer of [72, 40, 19.65]) {
-    for (const angle of [.463, -.463]) views.push({ observer, angle })
+    views.push({ observer, angle: .463 }, { observer, angle: -.463 })
   }
 
-  // Center and unroll the orbital lens. The close views would crop off
-  // the outer gas, so widen only those to keep b <= 12 in vertical view.
+  // Hold the 72 Rs reference lens fixed on both test displays. The
+  // closer views widen to keep b <= 12 inside the vertical frame.
+  const referenceLens = compact ? 0.20365715 : 0.144
   function frameAt({ observer, angle, redshift }, time) {
-    flight.radius = observer
     flight.time = time
     const { frame } = flight.frame(canvas.width / canvas.height, canvas.height, [1, 1, 1, 1])
-    if (observer < 72) frame[11] = Math.max(frame[11], Math.tan(Math.asin(12 * redshift / observer)))
+    frame[11] = observer < 72 ? Math.tan(Math.asin(12 * redshift / observer)) : referenceLens
     const c = Math.cos(angle), s = Math.sin(angle)
     frame.set([0, observer * s, observer * c])
     frame.set([1, 0, 0], 4)

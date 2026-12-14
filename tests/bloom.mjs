@@ -27,10 +27,15 @@ try {
     }),
   )
   await page.goto('/bloom-test')
+  if (process.argv.includes('--gl')) {
+    const peak = await page.evaluate(async () => (await import('/tests/optics/bloom.mjs')).compareBloom())
+    assert.ok(peak <= 1, 'Bloom kernels differ by ' + peak + ' display levels')
+  }
   const { samples, direct } = await page.evaluate(async (gl) => {
-    const [{ Flight }, { loadAssets }] = await Promise.all([
+    const [{ Flight }, { loadAssets }, { fixedPose }] = await Promise.all([
       import('/src/flight.ts'),
       import('/src/renderer.ts'),
+      import('/tests/optics/poses.mjs'),
     ])
     const assets = await loadAssets()
     const w = 640,
@@ -51,13 +56,8 @@ try {
     assets.plasma.close()
     renderer.resize(w, h)
     const flight = new Flight()
-    function camera() {
-      flight.camera = 'Pilot'
-      return flight.frame(w / h, h, [1, 1, 1, 1]).frame.slice()
-    }
-    const orbit = camera()
-    flight.edgeOn()
-    const edge = camera()
+    const tilted = fixedPose('tilted', 0, w, h)
+    const edge = fixedPose('level', 0, w, h)
 
     // Average display-referred Rec.709 luma in 8-bit units. Subtraction
     // measures only visible glare after tone mapping, including clipping.
@@ -71,7 +71,7 @@ try {
         sum += 0.2126 * rgba[i] + 0.7152 * rgba[i + 1] + 0.0722 * rgba[i + 2]
       return sum / (w * h)
     }
-    const samples = { orbit: [], edge: [] }
+    const samples = { tilted: [], edge: [] }
     const direct = []
     function samplePair(view, frame, t, checkSurge) {
       const on = luma(frame, 1)
@@ -91,15 +91,15 @@ try {
     for (let i = 0; i <= 30 * 15; i++) {
       const t = i / 15
       flight.time = t
-      for (const frame of [orbit, edge]) {
+      for (const frame of [tilted, edge]) {
         frame[3] = frame[23] = t
         frame[35] = flight.surge
       }
       if (i % 4) {
-        renderer.draw(orbit, null)
+        renderer.draw(tilted, null)
         continue
       }
-      samplePair('orbit', orbit, t, i === 32)
+      samplePair('tilted', tilted, t, i === 32)
       samplePair('edge', edge, t, i === 32)
       await new Promise(requestAnimationFrame)
     }

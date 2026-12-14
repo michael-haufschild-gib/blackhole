@@ -1,8 +1,15 @@
 import type { Assets, Renderer } from './renderer.ts'
+import { FULL_SHADOW } from './flight/descent.ts'
+import { shipFloats } from './flight/chase.ts'
+import { Vault } from './render/vault.ts'
 import { Lens, DEFAULT_SPIN } from './render/lens.ts'
-import { tracer } from './render/tracer.ts'
+import { tracer, transmission } from './render/tracer.ts'
 import { LUT_SIZE } from './geodesics.ts'
-import { FluidClock, gridSize, volumeSize, strandCount, strandVertices, knotsPerStrand } from './render/flow.ts'
+import { FluidClock, gridSize, volumeSize, strandCount, strandStart, strandVertices, knotsPerStrand } from './render/flow.ts'
+import { createMotes } from './render/motes.ts'
+import { pyramid, blend } from './render/bloom.ts'
+import { createVapor } from './render/vapor.ts'
+import { createStar } from './render/gpuStar.ts'
 import { createCorona } from './render/corona.ts'
 import spaceSource from './space.wgsl?raw'
 import prominenceSource from './shaders/prominence.wgsl?raw'
@@ -27,48 +34,24 @@ const withCorona = (source: string) => source.replace(
   }`,
 )
 
-// A 3D mip level averages eight neighboring voxels, including their alpha.
-// Build once during pipeline compilation, with no per-slice render passes.
-function volumeMip(source: Uint8Array, side: number) {
-  const row = 4 * side,
-    slice = row * side
-  const result = new Uint8Array(source.length / 8)
-  let i = 0
-  for (let z = 0; z < side; z += 2) {
-    for (let y = 0; y < side; y += 2) {
-      for (let x = 0; x < side; x += 2) {
-        const first = z * slice + y * row + 4 * x
-        for (let channel = 0; channel < 4; channel++) {
-          const a = first + channel,
-            b = a + row,
-            c = a + slice,
-            d = c + row
-          const sum =
-            source[a] +
-            source[a + 4] +
-            source[b] +
-            source[b + 4] +
-            source[c] +
-            source[c + 4] +
-            source[d] +
-            source[d + 4]
-          result[i++] = (sum + 4) >> 3
-        }
-      }
-    }
-  }
-  return result
-}
-
 export async function createGPU(
   canvas: HTMLCanvasElement,
   assets: Assets,
   lost: () => void,
 ): Promise<Renderer> {
-  const { compact } = assets
   const adapter = await navigator.gpu?.requestAdapter({ powerPreference: 'high-performance' })
   if (!adapter) throw new Error('WebGPU adapter unavailable')
   const gpu = await adapter.requestDevice()
+  try {
+    return await initialize(canvas, assets, gpu, lost)
+  } catch (error) {
+    gpu.destroy()
+    throw error
+  }
+}
+
+async function initialize(canvas: HTMLCanvasElement, assets: Assets, gpu: GPUDevice, lost: () => void): Promise<Renderer> {
+  const { compact } = assets
   gpu.pushErrorScope('validation')
   const screenFormat = navigator.gpu.getPreferredCanvasFormat()
   const quad = gpu.createShaderModule({ code: quadSource, label: 'Fullscreen triangle' })
@@ -130,13 +113,14 @@ export async function createGPU(
       vertex: { module: arcs, entryPoint: 'vs' },
       fragment: { module: arcs, entryPoint: 'fs', targets: [{ format: hdr, blend: { color: add, alpha: add } }] },
     }),
-    fullscreen(space, 'fs'),
+    fullscreen(space, 'fs', hdr, transmission),
     fullscreen(space, 'volumePass'),
     fullscreen(fluid, 'evolve'),
     fullscreen(post, 'down'),
-    fullscreen(post, 'up'),
+    fullscreen(post, 'up', hdr, { color: blend, alpha: blend }),
     fullscreen(post, 'finish', screenFormat),
     fullscreen(post, 'copyMip', 'rgba8unorm'),
+    fullscreen(post, 'copyMip', 'r8unorm'),
     fullscreen(post, 'copyMip', hdr, { color: over, alpha: over }),
     gpu.createRenderPipelineAsync({
       label: 'Ship',
@@ -164,8 +148,9 @@ export async function createGPU(
     return gpu.createBuffer({ size, usage: usage | GPUBufferUsage.COPY_DST })
   }
   const lens = new Lens()
-  const frame = buffer(lens.byteLength, GPUBufferUsage.UNIFORM)
-  const motion = buffer(144, GPUBufferUsage.UNIFORM)
+  const vault = new Vault()
+  const frame = buffer(Math.max(lens.byteLength, vault.byteLength), GPUBufferUsage.UNIFORM)
+  const motion = buffer(4 * shipFloats, GPUBufferUsage.UNIFORM)
   const vertices = buffer(assets.mesh.vertices.byteLength, GPUBufferUsage.VERTEX)
   const indices = buffer(assets.mesh.indices.byteLength, GPUBufferUsage.INDEX)
   const indexCount = assets.mesh.indices.length
@@ -181,39 +166,20 @@ export async function createGPU(
     LUT_SIZE,
     LUT_SIZE,
   ])
-  function image(w: number, h: number) {
-    return gpu.createTexture({
-      format: 'rgba8unorm',
-      size: [w, h],
+  function image(source: ImageBitmap, format: 'rgba8unorm' | 'r8unorm') {
+    const { width, height } = source
+    const texture = gpu.createTexture({
+      format,
+      size: [width, height],
       usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT,
-      mipLevelCount: 1 + Math.min(8, Math.floor(Math.log2(Math.min(w, h)))),
+      mipLevelCount: 1 + Math.min(8, Math.floor(Math.log2(Math.min(width, height)))),
     })
+    gpu.queue.copyExternalImageToTexture({ source }, { texture }, [width, height])
+    return texture
   }
-  const sky = image(assets.sky.width, assets.sky.height)
-  gpu.queue.copyExternalImageToTexture({ source: assets.sky }, { texture: sky }, [sky.width, sky.height])
-  const plasma = image(assets.plasma.width, assets.plasma.height)
-  gpu.queue.copyExternalImageToTexture({ source: assets.plasma }, { texture: plasma }, [
-    plasma.width,
-    plasma.height,
-  ])
-  const nVapor = assets.vaporSize
-  const vapor = gpu.createTexture({
-    dimension: '3d',
-    format: 'rgba8unorm',
-    size: [nVapor, nVapor, nVapor],
-    mipLevelCount: 1 + Math.log2(nVapor),
-    usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
-  })
-  let voxels = assets.vapor
-  for (let mipLevel = 0; mipLevel < vapor.mipLevelCount; mipLevel++) {
-    const n = nVapor >> mipLevel
-    gpu.queue.writeTexture({ texture: vapor, mipLevel }, voxels, { bytesPerRow: n * 4, rowsPerImage: n }, [
-      n,
-      n,
-      n,
-    ])
-    if (n > 1) voxels = volumeMip(voxels, n)
-  }
+  const sky = image(assets.sky, 'rgba8unorm')
+  // fibers() reads only red. Keep all nine levels of this scalar field.
+  const plasma = image(assets.plasma, 'r8unorm')
   function bind(pipeline: GPURenderPipeline, ...inputs: (GPUBindingResource | null)[]) {
     const entries = inputs.flatMap((resource, binding) => (resource ? [{ resource, binding }] : []))
     return gpu.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries })
@@ -230,8 +196,8 @@ export async function createGPU(
       })
       .createView(),
   )
-  const noise = vapor.createView()
-  const [corona, [flares, scene, integrate, evolve, down, up, finish, mip, composite, model]] = await Promise.all([
+  const noise = createVapor(gpu, assets)
+  const [corona, [flares, scene, integrate, evolve, down, up, finish, skyMip, plasmaMip, composite, model]] = await Promise.all([
     createCorona(gpu, repeat, noise, fields, clock, clocks, compact),
     pipelines,
   ])
@@ -265,7 +231,7 @@ export async function createGPU(
   ]
   let current = 0
   let shipGroup: GPUBindGroup
-  const projection = new Float32Array(36)
+  const projection = new Float32Array(shipFloats)
   let side = 0,
     color: GPUTextureView,
     depth: GPUTextureView,
@@ -341,6 +307,12 @@ export async function createGPU(
     render.end()
     return { x, y }
   }
+  let star: Awaited<ReturnType<typeof createStar>> | undefined
+  let singer: Awaited<ReturnType<typeof import('./knuffi/gpu.ts').createSinger>>
+  let motes: Awaited<ReturnType<typeof createMotes>>
+  let interior: GPURenderPipeline
+  let interiorWarm = false
+  let portal: GPUBindGroup
   let nearGas: GPUTextureView
   let flareGroups: GPUBindGroup[][]
   function attachment(view: GPUTextureView): GPURenderPassColorAttachment {
@@ -354,19 +326,23 @@ export async function createGPU(
     crop?: { x: number; y: number },
     strands?: GPUBindGroup,
     instances = 0,
+    visitor = false,
   ) {
     const colorAttachments = [attachment(view)]
     if (pipeline === integrate) colorAttachments.push(attachment(nearGas))
     const render = encoder.beginRenderPass({ colorAttachments })
+    if (visitor) star?.behind(render)
     render.setPipeline(pipeline)
     render.setBindGroup(0, group)
     render.draw(3)
     if (strands && instances) {
       render.setPipeline(flares)
       render.setBindGroup(0, strands)
-      render.draw(strandVertices, instances)
-      render.draw(4, instances * knotsPerStrand, strandVertices)
+      const start = strandStart(instances, compact)
+      render.draw(strandVertices, instances, start)
+      render.draw(4, instances * knotsPerStrand, start + strandVertices)
     }
+    if (visitor) star?.draw(render)
     if (crop) {
       render.setPipeline(composite)
       render.setBindGroup(0, overlay)
@@ -376,7 +352,7 @@ export async function createGPU(
     render.end()
   }
   const init = gpu.createCommandEncoder()
-  for (const texture of [sky, plasma]) {
+  for (const [texture, mip] of [[sky, skyMip], [plasma, plasmaMip]] as const) {
     let prev = texture.createView({ baseMipLevel: 0, mipLevelCount: 1 })
     for (let level = 1; level < texture.mipLevelCount; level++) {
       const next = texture.createView({ baseMipLevel: level, mipLevelCount: 1 })
@@ -395,17 +371,73 @@ export async function createGPU(
     if (info.reason !== 'destroyed') lost()
   })
   const targets: GPUTexture[] = []
-  const chain: [GPUTextureView, GPURenderPipeline, GPUBindGroup][] = []
+  let bloom: ReturnType<typeof pyramid>
   let full: GPUTextureView, volume: GPUTextureView, sceneGroups: GPUBindGroup[][], output: GPUBindGroup
+
+  function present(encoder: GPUCommandEncoder) {
+    for (const draw of bloom.chain) draw(encoder)
+    pass(encoder, ctx.getCurrentTexture().createView(), finish, output)
+    gpu.queue.submit([encoder.finish()])
+  }
+
+  function clearScreen(encoder: GPUCommandEncoder) {
+    const screen = ctx.getCurrentTexture().createView()
+    encoder.beginRenderPass({ colorAttachments: [attachment(screen)] }).end()
+    gpu.queue.submit([encoder.finish()])
+  }
 
   return {
     name: 'WebGPU',
+    async prepare(effect, shadow) {
+      if (effect === 'star') {
+        if (compact || star) return
+        const visitor = await createStar(gpu, repeat, noise)
+        visitor.resize(volume, nearGas)
+        star = visitor
+      } else if (!interior) {
+        const [{ default: code }, { createSinger }] = await Promise.all([
+          import('./shaders/descent.wgsl?raw'), import('./knuffi/gpu.ts'),
+        ])
+        // Prepare the performer on approach. Even asynchronous world
+        // translation can hold up submissions, so start it in shadow.
+        const performer = await createSinger(gpu, compact)
+        await shadow
+        const module = gpu.createShaderModule({ code, label: 'Descent' })
+        // Let the driver translate the large world shader before
+        // requesting both interior pipelines.
+        await module.getCompilationInfo()
+        const [world, points] = await Promise.all([
+          fullscreen(module, 'interior', hdr, transmission),
+          createMotes(gpu, module, frame),
+        ])
+        portal = bind(world, { buffer: frame }, null, sky.createView(), null, repeat, null, noise)
+        singer = performer
+        motes = points
+        interior = world
+      }
+    },
+    descend(data) {
+      gpu.queue.writeBuffer(frame, 0, vault.uniforms(data))
+      const encoder = gpu.createCommandEncoder()
+      // Warm the first interior exposure while dark. Visual time
+      // stays at one until the first point of light.
+      if (interiorWarm && data[32] === -1) return clearScreen(encoder)
+      const render = encoder.beginRenderPass({ colorAttachments: [attachment(full)] })
+      motes(render, data)
+      render.setPipeline(interior)
+      render.setBindGroup(0, portal)
+      render.draw(3)
+      render.end()
+      singer.draw(encoder, full, data, canvas.width, canvas.height)
+      present(encoder)
+      interiorWarm = true
+    },
     canTrace: !!traced,
     submitted: () => gpu.queue.onSubmittedWorkDone(),
     resize(w, h, quality?: string) {
       performanceMode = quality === 'Performance'
       targets.forEach((t) => t.destroy())
-      chain.length = targets.length = 0
+      targets.length = 0
       function target(width: number, height: number, label?: string) {
         const texture = gpu.createTexture({
           label,
@@ -420,6 +452,7 @@ export async function createGPU(
       const size = volumeSize(w, h, quality, compact)
       nearGas = target(...size, 'Gas to hull')
       volume = target(...size, 'Disk integral')
+      star?.resize(volume, nearGas)
       shipGroup = bind(model, { buffer: motion }, null, null, nearGas, sampler, null, null, null, volume)
       flareGroups = fields.map((source) =>
         corona.views.map((air) =>
@@ -429,26 +462,16 @@ export async function createGPU(
       sceneGroups = fields.map((source) =>
         corona.views.map((air) => bind(scene, ...sceneInputs, source, volume, air)),
       )
-      let prev = full
-      const pyramid: GPUTextureView[] = []
-      for (let i = 1; i <= 6; i++) {
-        const next = target(Math.max(1, w >> i), Math.max(1, h >> i))
-        chain.push([next, down, bind(down, null, prev, null, null, sampler)])
-        pyramid.push(next)
-        prev = next
-      }
-      for (let i = 5; i > 0; i--) {
-        const next = target(Math.max(1, w >> i), Math.max(1, h >> i))
-        chain.push([next, up, bind(up, null, prev, pyramid[i - 1], null, sampler)])
-        prev = next
-      }
-      output = bind(finish, { buffer: frame }, full, prev, nearGas, sampler)
+      bloom = pyramid(w, h, full, down, up, target, (pipeline, source) =>
+        bind(pipeline, null, source, null, null, sampler))
+      output = bind(finish, { buffer: frame }, full, bloom.output, nearGas, sampler)
     },
-    draw(data, shipData, spin = DEFAULT_SPIN, weight = 1) {
+    draw(data, shipData, spin = DEFAULT_SPIN, weight = 1, tide) {
       const useTrace = traced && !performanceMode && weight > 0 && Math.abs(spin) >= 0.0001
       const pipeline = useTrace ? traced : scene
       gpu.queue.writeBuffer(frame, 0, lens.uniforms(data, spin, useTrace ? weight : 0))
       const encoder = gpu.createCommandEncoder()
+      if (data[3] <= FULL_SHADOW) return clearScreen(encoder)
       const steps = clock.update(data)
       if (steps) {
         gpu.queue.writeBuffer(clocks, 0, clock.data.buffer, 0, steps * clock.stride)
@@ -458,15 +481,14 @@ export async function createGPU(
           corona.advance(encoder, current, i)
         }
       }
+      if (tide) star?.update(encoder, fields[current], tide, steps)
       const air = corona.current
       pass(encoder, volume, integrate, volumeGroups[current][air])
       if (shipData) prepareHull(data[34])
       const crop = shipData ? drawShip(encoder, shipData) : undefined
       const instances = strandCount(data, compact)
-      pass(encoder, full, pipeline, sceneGroups[current][air], crop, flareGroups[current][air], instances)
-      for (const [view, pipeline, group] of chain) pass(encoder, view, pipeline, group)
-      pass(encoder, ctx.getCurrentTexture().createView(), finish, output)
-      gpu.queue.submit([encoder.finish()])
+      pass(encoder, full, pipeline, sceneGroups[current][air], crop, flareGroups[current][air], instances, !!tide)
+      present(encoder)
     },
   }
 }

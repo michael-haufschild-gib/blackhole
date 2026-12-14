@@ -1,15 +1,15 @@
 import assert from 'node:assert/strict'
 import { watchFrames } from './telemetry.mjs'
 
-// Drive Auto at a repeatable 44 Hz through the real display loop. The
+// Drive Auto at a repeatable cadence through the real display loop. The
 // actual camera, queue and shader submissions still run on the device.
-function slowDisplay() {
+function slowDisplay(hz = 44) {
   const display = requestAnimationFrame.bind(window)
   let last = null,
     time = 0
   window.requestAnimationFrame = (callback) =>
     display((stamp) => {
-      if (stamp !== last) time += 1000 / 44
+      if (stamp !== last) time += 1000 / hz
       last = stamp
       callback(time)
     })
@@ -95,6 +95,8 @@ async function exercise(browser, baseURL, reject) {
       window.framesSeen = window.startTrace()
     })
     await page.locator('#boot').waitFor({ state: 'detached' })
+    await page.locator('#start').click()
+    await page.waitForFunction(() => window.framesSeen.length > 1)
     if (reject) {
       assert.ok(await page.evaluate(() => window.tracerRejected))
       assert.ok(
@@ -114,7 +116,51 @@ async function exercise(browser, baseURL, reject) {
   }
 }
 
+// Give the WebGL fallback exactly the same callback cadence in
+// both cases. Only a fence can tell these two workloads apart.
+async function glCadence() {
+  const canvas = document.querySelector('#space')
+  const api = WebGL2RenderingContext.prototype
+  const wait = api.clientWaitSync
+  let busy = false, polls = 0
+  api.clientWaitSync = function (sync, flags, timeout) {
+    if (timeout !== 0 || flags !== 0) throw Error('The render thread must never wait for the GPU')
+    polls++
+    return busy ? this.TIMEOUT_EXPIRED : this.ALREADY_SIGNALED
+  }
+  async function width() {
+    for (let i = 0; i < 60; i++) await new Promise(requestAnimationFrame)
+    return canvas.width
+  }
+  try {
+    const full = canvas.width
+    const capped = await width()
+    busy = true
+    const loaded = await width()
+    return { full, capped, loaded, polls }
+  } finally {
+    api.clientWaitSync = wait
+  }
+}
+
+export async function testGLPressure(browser, baseURL) {
+  const page = await browser.newPage({ baseURL, viewport: { width: 640, height: 400 } })
+  try {
+    await page.addInitScript(slowDisplay, 30)
+    await page.goto('/?gl&view=start')
+    await page.locator('#start-sound').click()
+    await page.locator('#start').click()
+    const { full, capped, loaded, polls } = await page.evaluate(glCadence)
+    assert.equal(full, capped, 'power-saving cap reduced WebGL detail')
+    assert.ok(loaded < full, 'sustained GPU pressure ignored at 30 Hz')
+    assert.ok(polls > 0 && polls <= 32, 'expected sparse, nonblocking GL probes')
+  } finally {
+    await page.close()
+  }
+}
+
 export async function testAdaptiveLens(browser, baseURL) {
   await exercise(browser, baseURL, false)
   await exercise(browser, baseURL, true)
+  await testGLPressure(browser, baseURL)
 }

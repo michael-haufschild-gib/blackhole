@@ -1,4 +1,4 @@
-import { Flight } from '../../src/flight.ts'
+import { fixedPose } from './poses.mjs'
 
 // Disable disk emission and lens glare. A bright unresolved star should
 // have a compact point spread even where gravity stretches the dust.
@@ -30,12 +30,8 @@ export function sky(gpu, canvas) {
   const h = (canvas.height = 800)
   gpu.resize(w, h, 'Auto')
   const ctx = new OffscreenCanvas(w, h).getContext('2d', { willReadFrequently: true })
-  const flight = new Flight()
-  flight.flyby()
   return [0, 3, 8].map((time) => {
-    flight.time = time
-    const { frame } = flight.frame(w / h, h, [1, 0, 0, 1])
-    frame[32] = 0
+    const frame = fixedPose('offset', time, w, h, [1, 0, 0, 1])
     gpu.draw(frame, null)
     ctx.drawImage(canvas, 0, 0)
     return { time, ...count(ctx.getImageData(0, 0, w, h).data, w) }
