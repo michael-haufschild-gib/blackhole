@@ -31,7 +31,7 @@ function star(t) {
 function dive(t) {
   if (t < 0) {
     const distance = 2.08 - 3.53 * t
-    return { ...base(t), boost: 0.96, throttle: 0.95, proximity: Math.min(1, 3 / distance) }
+    return { ...base(t), inbound: 0.883, boost: 0.96, throttle: 0.95, proximity: Math.min(1, 3 / distance) }
   }
   return { ...base(t), descent: t }
 }

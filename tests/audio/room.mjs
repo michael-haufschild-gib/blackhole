@@ -153,8 +153,11 @@ async function response() {
     }
     return { mono: db(sum / stereo), mixError: db(diff / sum) }
   }
+  const thirdRound = 5 + 3 * (1.25 + 5 / 3)
   return {
     render, ...await error(), ...await mono(), peak: db(level ** 2),
+    late: [peak(left, thirdRound + 1.25), peak(right, thirdRound + 5 / 3)],
+    quantum: 128000 / rate,
     returns: [peak(left, 0.028), peak(right, 0.037)],
     taps: [tap(1.25), tap(5 / 3), tap(1.25 + 5 / 3), tap(2.5 + 5 / 3), tap(1.25 + 10 / 3)],
     tail: [energy(0.2, 0.7), energy(1.2, 1.7), energy(3.2, 3.7)],
@@ -164,7 +167,7 @@ async function response() {
 }
 
 function validate(signal) {
-  const { peak, returns, taps, tail, quiet, feedback } = signal
+  const { peak, returns, taps, tail, quiet } = signal
   assert.ok(signal.first2200 < -75 && signal.residual < -23, 'room differs from reference impulse')
   assert.ok(signal.mono > -6 && signal.mixError < -70, 'collapsed or incorrect mono downmix')
   assert.ok(peak > -58 && peak < -8, 'empty room or overloaded return')
@@ -174,15 +177,40 @@ function validate(signal) {
   // The two return paths cover the same total distance. Their first
   // shared echo should reach both ears together on every run.
   assert.ok(Math.abs(taps[2][0].ms - taps[2][1].ms) < 0.12, 'split stereo feedback')
-  for (const point of [...taps[2], taps[3][0], taps[4][1]]) {
-    assert.ok(point.level > -70 && Math.abs(point.ms) < 1, 'lost feedback return')
+  // A single input sample contains less energy per Hz at 96 kHz.
+  // Check each repeated tap against its own channel's first return.
+  for (const ear of [0, 1]) {
+    checkTap(taps[ear][ear], taps[2][ear], 9)
+    checkTap(taps[ear][ear], taps[3 + ear][ear], 20)
   }
   assert.ok(taps[0][0].level - taps[0][1].level > 6, 'first echo must lead left')
   assert.ok(taps[1][1].level - taps[1][0].level > 6, 'second echo must lead right')
   assert.ok(quiet.every(level => level < -100), 'energy before the first audible returns')
   assert.ok(tail[0] - tail[1] > 9 && tail[1] - tail[2] > 18, 'tail lacks decay')
   assert.ok(tail[0] - tail[2] < 51, 'long room tail disappeared')
-  assert.ok(feedback[0] - feedback[1] > 18 && feedback[1] > -115, 'unstable or missing delay feedback')
+  decayOf(signal)
+}
+
+function checkTap(first, echo, loss) {
+  const decay = first.level - echo.level
+  assert.ok(Math.abs(decay - loss) < 3 && Math.abs(echo.ms) < 1, 'lost feedback return')
+}
+
+function decayOf(signal) {
+  const { feedback, taps } = signal
+  // Three complete round trips at 0.39 per side give about 49 dB
+  // attenuation. Compare the return to its own first two seconds,
+  // independent of the send gain and energy per impulse sample.
+  const decay = feedback[0] - feedback[1]
+  assert.ok(decay > 38 && decay < 60, 'unstable or missing delay feedback')
+  // Native feedback can cost one render quantum per cycle after
+  // the first pass. Both sides must still agree within 0.12 ms.
+  assert.ok(Math.abs(signal.late[0].ms - signal.late[1].ms) < 0.12, 'split late stereo feedback')
+  for (const [i, echo] of signal.late.entries()) {
+    const loss = taps[i][i].level - echo.level
+    const timely = echo.ms >= 0 && echo.ms < 2 + 2 * signal.quantum
+    assert.ok(loss > 46 && loss < 63 && timely, 'missing or late third trip')
+  }
 }
 
 const option = name => Number(process.argv.find(arg => arg.startsWith('--' + name + '='))?.split('=')[1])

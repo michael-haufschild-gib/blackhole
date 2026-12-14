@@ -15,6 +15,8 @@ export class Soundscape {
 
   constructor(private unavailable?: () => void) {}
 
+  get preparing() { return this.pending !== undefined }
+
   async setEnabled(enabled: boolean) {
     this.enabled = enabled
     if (enabled) await this.wake()

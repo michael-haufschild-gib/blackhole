@@ -4,25 +4,34 @@ import type { Sustain } from './sustain.ts'
 import type { Note, Part } from './notation.ts'
 
 const send: Record<Part, number> = {
-  depth: 0.19,
-  field: 0.53,
-  glow: 0.61,
-  pedal: 0.037,
-  tide: 0.37,
+  motion: 0.48,
+  depth: 0.13,
+  field: 0.58,
+  glow: 0.66,
+  pedal: 0.025,
+  tide: 0.147,
   pair: 0.57,
-  air: 1.22,
-  choir: 1.2,
+  air: 1.17,
+  // Hear the upper answer mainly through the existing hall.
+  choir: 1.64,
   weight: 0,
-  wake: 0.86,
-  band: 0.24,
-  solo: 0.25,
+  wake: 0.42,
+  band: 0.17,
+  solo: 0.21,
 }
 
-const lowPulse = 218
-const cutoff: Partial<Record<Part, number>> = { solo: 1280, band: 1280, tide: lowPulse }
+const lowPulse = 123
+const cutoff: Partial<Record<Part, number>> = { solo: 1280, band: 1280, tide: lowPulse, glow: 440, air: 1760 }
 
 type Seat = ReturnType<typeof seat>
 type Lifetime = { begin: number, end: number }
+
+// A delayed tap keeps its natural life in slow motion. At high
+// speeds shorten its decay to leave room for the next harmony.
+function rateOf(note: Note, speed: number) {
+  if (note.tone === 'vocal') return 1
+  return note.delay === undefined ? speed : Math.max(1, speed)
+}
 
 // Exterior and interior share one room. Keep each movement's players
 // on their own faders so an old note can't return after a reset.
@@ -92,8 +101,12 @@ export class Ensemble {
     // Open the low pulse gradually, bringing its upper harmonics
     // forward as the quarter notes give way to eighths.
     if (part === 'tide') {
-      const hz = lowPulse + 267 * level ** 1.62
+      const hz = lowPulse + 554 * Math.min(1, level)
       seat.tone!.frequency.setTargetAtTime(hz, now, 0.56)
+    }
+    if (part === 'glow') {
+      const openness = Math.max(0, Math.min(1, level - 0.18))
+      seat.tone!.frequency.setTargetAtTime(370 + 1270 * openness ** 2, now, 1.14)
     }
     if (last === undefined && part !== 'weight') target.setValueAtTime(level, now)
     else target.setTargetAtTime(level, now, smooth)
@@ -113,7 +126,8 @@ export class Ensemble {
     for (const part of ['solo', 'band'] as const) {
       const chair = this.place(part)
       const mix = send[part] + (1 - closeness) * 0.61
-      chair.tone!.frequency.setTargetAtTime(1110 + closeness * 2490, now, 0.082)
+      // Keep the edge of the consonants soft at close range.
+      chair.tone!.frequency.setTargetAtTime(1110 + closeness * 1490, now, 0.082)
       chair.ambience.gain.setTargetAtTime(mix, now, 0.076)
     }
   }
@@ -121,7 +135,7 @@ export class Ensemble {
   play(note: Note, now: number, delta: number, speed = 1) {
     const begin = now + Math.max(0, delta)
     const offset = Math.max(0, -delta)
-    const rate = note.tone === 'vocal' ? 1 : speed
+    const rate = rateOf(note, speed)
     if (offset >= note.length / rate) return
     const bus = this.place(note.part).input
     const voice = this.instruments.play(note, bus, begin, offset, rate)

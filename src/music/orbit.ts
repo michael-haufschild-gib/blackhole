@@ -1,69 +1,93 @@
+import { accents } from './accents.ts'
 import { clamp } from '../flight/geometry.ts'
 import { chords, layer } from './harmony.ts'
-import { fade, Movement, swell, type Note, type Scene } from './notation.ts'
+import { fade, Movement, staff, swell, type Note, type Scene } from './notation.ts'
 
-// Twelve minutes, 216 bars of 4/4 at 72 bpm. Two bars per voicing.
+// Twelve minutes, 216 bars of 4/4 at 72 bpm. A chord usually gets
+// two bars. Shorten the approach to a cadence or linger on its answer.
 // The arcs of light and sub-bass are written independently. These are
 // the dynamics at rest. Balance ranges from deep pedal (-100) to
 // suspended upper voices (+100), independent of overall loudness.
-type Cue = [voicing: keyof typeof chords, intensity: number, drone: number, balance: number]
+type Cue = [voicing: keyof typeof chords, intensity: number, drone: number, balance: number, bars?: number]
 const score: Cue[] = [
-  // 0:00   Two tones over D. Only the middle voices change at first.
-  ['Dsus',  16,   0,  61], ['Dm',    22,   0,  48], ['DmC',   27,   4,  17], ['Bb7',   30,  15,   0],
-  ['FA',    30,   8, -23], ['Gm',    24,   0, -44], ['DmA',   30,   0, -13], ['Bb7',   43,  22,  21],
-  ['C9',    38,  16,  43], ['Dm',    31,   0,  34], ['BbD',   36,   0,  13], ['Gd',    25,   0,  -8],
+  // I. D sharp minor. Falling whole tones contract into
+  // semitones. Hold C sharp a second time before moving to D.
+  ['Dsm',   14,  0,  74, 4], ['Cs',     19,  0,  64, 3], ['Bmaj7',  23,  0,  47, 3],
+  ['Asm7',  27,  0,  19, 3], ['Amaj7',  24,  0, -14, 3], ['Gsm7',   20,  0, -26, 3],
+  ['Cs',    27,  0, -18, 1], ['Cs',     35,  9,   4, 1], ['Dsus',   39, 16,  17, 3],
 
-  // 1:20   Break out of the pedal. First small crest in F major.
-  ['Dm9',   31,   0, -24], ['C9',    36,   0, -38], ['Bb7',   42,   0, -24], ['Csus',  47,  11,   5],
-  ['Dm',    51,  27,  16], ['CE',    58,  35,  31], ['F',     65,  65,   7], ['Dm9',   61,  74, -20],
-  ['Bb7',   57,  43,  13], ['Gm9',   45,  19,  40], ['Am',    32,   0,  64], ['Csus',  23,   0,  72],
+  // 1:20  The bass comes up through E for its first glimpse of F.
+  ['Dm',      23,   0,  39], ['DmC',     29,   0,  17], ['Bb',      31,   0,  -4], ['DmA',     37,   6, -17, 1],
+  ['Gm7',     44,  17,  -8], ['Csus',    51,  27,  11], ['CE',      57,  39,  25, 1], ['F6',      62,  57,  18, 4],
+  ['F',       55,  36, -14], ['Dm7',     43,  12,  -7], ['BbD',     34,   0,  23], ['GD',      28,   0,  55],
 
-  // 2:40   Fall by steps. A borrowed E-flat dims the upper register.
-  ['C9',    28,   0,  68], ['Bb',    26,   0,  46], ['Am',    23,   0,  11], ['Gm',    28,  16, -21],
-  ['EbB',   39,  49, -45], ['Bb',    43,  20, -66], ['Csus',  32,   0, -82], ['Dm',    24,   0, -95],
-  ['Eb',    18,   0, -72], ['BbD',   13,   0, -86], ['Dm9',    9,   0, -93], ['Dsus',   6,   0, -70],
+  // 2:40  G and F each turn minor. From C minor open out into E flat.
+  ['GmD',     26,   0,  67, 3], ['Dm',      21,   0,  43, 1], ['FC',      24,   0,  11], ['FmC',     28,   0, -21],
+  ['Cm',      37,  28, -39], ['Eb6',     41,  36, -58, 1], ['Eb',      36,  19, -76, 3], ['BbD',     29,   0, -88],
+  ['GmD',     24,   0, -96, 3], ['BbD',     18,   0, -87, 1], ['Dm',      11,   0, -73], ['D5',       6,   0, -61],
 
-  // 4:00   Space opens again. Keep the fifth while the bass climbs.
-  ['Dm',     9,   0,  12], ['BbD',   15,   0,  53], ['Gd',    21,   0,  66], ['Dm9',   29,   0,  47],
-  ['CE',    35,   9,  12], ['F',     44,  18, -18], ['DmC',   42,  34, -29], ['Bb7',   46,  22, -12],
-  ['Gm9',   52,  11,   5], ['DmA',   58,   0,  23], ['Bb7',   65,  16,  47], ['C9',    71,  44,  36],
+  // II. 4:00  Keep F sounding while D falls to D flat, then C.
+  ['Dsus',     9,   0, -23], ['Dm',      15,   0,  14, 3], ['BbD',     23,   0,  56, 1], ['BbOpen',  29,   0,  71],
+  ['Bbm',     32,   0,  36], ['FA',      36,  11,  -7, 1], ['FC',      38,  18, -19, 1], ['C',       46,  22,   4, 4],
+  ['Cm',      52,  14,  17], ['CmEb',    58,   0,  33], ['GmD',     62,  16,  45], ['G',       66,  32,  34],
 
-  // 5:20   First long crest. Delay the tonic with two suspensions.
-  ['Dm9',   75,  56,  24], ['BbD',   80,  64,   7], ['Gd',    86,  74,   0], ['Dsus',  92,  87,   9],
-  ['Dm',    84,  62,  18], ['DmC',   72,  41,  35], ['Bb7',   61,  17,  66], ['FA',    49,   0,  85],
-  ['Gm',    38,   0,  46], ['Am',    32,   0,  12], ['C',     23,   0, -17], ['FC',    19,   0,   8],
+  // 5:20  Let C minor lead to A flat. Lift the bass a semitone.
+  // The answer is F major over A, stretching into A minor.
+  ['C9',      72,  47,  21], ['CE',      77,  53,   7], ['F6',      83,  64,   0, 3], ['F',       89,  73,  12, 1],
+  ['Dm7',     83,  51,  27, 3], ['Csus',    71,  34,  51, 1], ['Cm',      61,  17,  74], ['Ab',      53,   0,  83],
+  ['FmAb',    41,   0,  66], ['FA',      32,   0,  39], ['Asus',    26,   0,  12], ['Am',      21,   0,   3],
 
-  // 6:40   Leave the high layers hanging and descend into near silence.
-  ['C9',    21,   0,  55], ['Csus',  18,   0,  83], ['EbB',   24,   0,  68], ['Gm',    31,  20,  19],
-  ['Bb',    26,  45, -39], ['EbB',   21,  62, -94], ['Eb',    17,  38, -98], ['BbD',   11,   6, -63],
-  ['Dm9',    6,   0,  10], ['Dsus',   0,   0,  24], ['Dm',     3,   0,  44], ['DmC',    7,   0,  73],
+  // 6:40  Strip away the answers to leave the lowest fifth.
+  ['C',       19,   0,  44], ['FC',      22,   0,  68, 1], ['FA',      25,   0,  73, 3], ['Gm7',     28,   7,  32],
+  ['Gm',      26,  34, -33], ['DmA',     22,  47, -74], ['Bb',      17,  23, -98], ['BbD',     11,   0, -75],
+  ['Dm',       5,   0, -55], ['Dsus',     0,   0, -18], ['D5',       3,   0,  33], ['DmC',      7,   0,  67],
 
-  // 8:00   The opening pair returns over a different bass.
-  ['Bb7',   13,   0,  92], ['DmA',   21,   0,  63], ['Gm9',   31,   0,  34], ['FA',    36,   0,   6],
-  ['Bb7',   42,   0, -20], ['C9',    46,  15,  -5], ['Dm9',   52,  23,  22], ['CE',    44,   0,  39],
-  ['F',     37,   0,  37], ['DmC',   43,   0,  12], ['Bb7',   52,  12,   1], ['Am',    61,  19, -12],
+  // III. 8:00  The opening of the second movement returns in
+  // a different rhythm. The ninth resolves above the rising bass.
+  ['BbOpen',  13,   0,  92, 3], ['Bbm',     19,   0,  81, 1], ['FA',      23,   0,  53], ['Gm',      28,   0,  19],
+  ['DmA',     31,   0, -18], ['Dsus',    36,   5, -32, 3], ['Dm',      41,  13, -23, 1], ['BbD',     44,   0,   3],
+  ['GmD',     47,   0,  24], ['GD',      51,   0,  43], ['CE',      54,   8,  31], ['F6',      57,  16,   8],
 
-  // 9:20   Longest climb, hold the dominant and let it change color.
-  ['Gm',    64,  28, -18], ['DmA',   67,  32, -11], ['Bb',    71,  43,   0], ['Csus',  75,  54,  14],
-  ['Dm9',   79,  57,  28], ['C9',    82,  61,  38], ['Bb7',   85,  74,  52], ['Gm9',   89,  81,  27],
-  ['Asus',  93,  84,  13], ['A',     96,  91,   0], ['Dsus', 100, 100,   5], ['D',     88,  85,  19],
+  // 9:20  Give A a third at last. Resolve the C sharp up to D.
+  ['F',       61,  25, -16], ['Dm',      64,  31, -25], ['C9',      67,  38, -18], ['Bb',      71,  48,  -2],
+  ['DmA',     74,  52,  12], ['Gm7',     79,  56,  23, 1], ['G',       83,  62,  31, 3], ['DmA',     88,  68,  22],
+  ['Asus',    91,  77,   8], ['ACs',     95,  87,   0], ['Dsus',   100, 100,   3], ['D',       96,  91,  12],
 
-  // 10:40   Major release. The third dissolves before the loop closes.
-  ['Gd',    73,  56,  24], ['D',     62,  43,  47], ['Asus',  53,  24,  70], ['DmA',   42,   6,  15],
-  ['Bb7',   32,   0, -27], ['FC',    25,   0, -16], ['C9',    22,   0,  37], ['Dm9',   29,  16,  61],
-  ['BbD',   25,   0,  80], ['Dm',    19,   0,  64], ['Gd',    15,   0,  42], ['Dsus',  12,   0,  61],
+  // 10:40  The opening returns over the remnants of the
+  // eighths. Pass the final C sharp forward across the seam.
+  ['GD',      83,  68,  27], ['GmD',     71,  43,  41], ['D5',      59,  24,  62], ['Dm',      47,   6,  51],
+  ['Dsm',     38,   0,   9], ['Cs',      31,   0, -26], ['Bmaj7',   26,   0, -12], ['Asm7',    23,   0,  19],
+  ['Amaj7',   21,   0,  42], ['Gsm7',    19,   0,  63], ['Cs',      16,   0,  77], ['Cs',      13,   0,  73],
 ]
 
 function exterior() {
-  const span = 8 * 60 / 72
+  const quarter = 60 / 72
+  let cursor = 0
   const notes: Note[] = []
-  const changes = score.map(([name, strength, bass, color], i) => {
-    const time = i * span
+  const changes = score.map(([name, strength, bass, color, bars = 2]) => {
+    const beat = cursor
+    const time = beat * quarter
+    const span = 4 * bars * quarter
+    cursor += 4 * bars
     const chord = chords[name]
-    layer(notes, time, span, chord)
-    return { time, span, chord, weight: strength / 100, drone: bass / 100, balance: color / 100 }
+    return { beat, time, span, chord, weight: strength / 100, drone: bass / 100, balance: color / 100 }
   })
-  return { changes, movement: new Movement(notes, score.length * span) }
+  const repeat = cursor * quarter
+  layer(notes, changes)
+  accents(notes, changes, quarter, true)
+  // Separate D and A from the harmony under pilot control. These
+  // voices are silent until we are close and travelling inward.
+  const low = staff(notes, 'wake', 'swell')
+  const high = staff(notes, 'wake', 'pad')
+  for (let i = 0; i < score.length; i += 6) {
+    const at = changes[i].time
+    const duration = (changes[i + 6]?.time ?? repeat) - at
+    low(at, 38, duration, 0.075)
+    low(at, 45, duration, 0.044, 0.08)
+    high(at, 50, duration, 0.045, -0.57)
+    high(at, 57, duration, 0.038, 0.67)
+  }
+  return { changes, movement: new Movement(notes, repeat) }
 }
 
 export const orbit = exterior()
@@ -71,11 +95,21 @@ export const orbit = exterior()
 export function harmony(elapsed: number) {
   const phase = elapsed % orbit.movement.repeat
   const list = orbit.changes
-  const index = Math.min(list.length - 1, Math.floor(phase / list[0].span))
-  const { time, span, weight, drone, balance } = list[index]
+  // Each section is 24 bars. Start near the change and correct
+  // for the occasional shortened bar or longer resolution.
+  let index = Math.floor(phase / orbit.movement.repeat * list.length)
+  while (list[index].time > phase) index--
+  while (list[index + 1]?.time <= phase) index++
+  const { time, span, weight, drone, balance, chord } = list[index]
+  const root = chord[0]
+  const previous = list[(index + list.length - 1) % list.length]
   const next = list[(index + 1) % list.length]
   const blend = fade((phase - time) / span, 0.04, 1)
   return {
+    root,
+    // Leave a clear interval for the pressure oscillator to retune.
+    enterBass: previous.chord[0] === root ? 1 : fade(phase - time, 0.32, 0.86),
+    leaveBass: next.chord[0] === root ? 1 : fade(time + span - phase, 0.26, 0.73),
     arc: weight + (next.weight - weight) * blend,
     drone: drone + (next.drone - drone) * blend,
     balance: balance + (next.balance - balance) * blend,

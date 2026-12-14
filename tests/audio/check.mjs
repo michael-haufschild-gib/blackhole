@@ -7,17 +7,81 @@ import { tours } from './fixtures.mjs'
 import { recovery } from './recovery.mjs'
 import { mix, withBrowser } from './render.mjs'
 
-function check(signal) {
+function check(signal, fixture) {
   for (const [name, value] of Object.entries(signal)) {
     if (name !== 'seconds') assert.ok(Number.isFinite(value), 'invalid audio measurement ' + name)
   }
   assert.equal(signal.flat, 0, 'flattened audio peaks')
-  assert.ok(signal.peak < -1.1, 'provide headroom for coincident voices')
-  assert.ok(signal.rms > -34 && signal.rms < -10, 'music missing or overloaded')
+  assert.ok(signal.peak < -5.5, 'provide headroom for coincident voices')
+  // The orbit fixture is just the quiet, 38-second introduction.
+  if (fixture === 'orbit') assert.ok(signal.rms > -37 && signal.rms < -33, 'orbit opening missing or too loud')
+  else assert.ok(signal.rms > -34 && signal.rms < -16, 'music missing or overloaded')
   assert.ok(signal.side > -32 && signal.side < -2, 'lost the room or center image')
   assert.ok(signal.step < 0.17, 'possible discontinuity')
   assert.ok(signal.over4400 < -30, 'too much high-band energy')
-  assert.ok(signal.over1200 > -36, 'lost the upper articulations')
+  // Keep the synth upper harmonics airy, below the sung voice.
+  if (['orbit', 'surf', 'star'].includes(fixture)) {
+    assert.ok(signal.over1200 < -31 && signal.upperPad < -23, 'brassy exterior')
+  }
+  assert.ok(signal.over1200 > -41, 'lost the upper articulations')
+}
+
+// Start with an audible figure and leave room to grow. Bound the
+// first touch, the whole pickup and its loudest second separately.
+async function opening(page, signal, fixture) {
+  const guided = Boolean(tours[fixture])
+  const first = signal.seconds.slice(0, 12)
+  const level = average(first)
+  const loudest = Math.max(...first)
+  console.log('First twelve seconds, mean and loudest second in dBFS', level.toFixed(2), loudest)
+  assert.ok(first[0] > -46 && first[0] < -39, 'missing or abrupt launch')
+  assert.ok(level > (guided ? -37.5 : -38.5), 'the opening is too quiet')
+  assert.ok(level < -32 && loudest < -30, 'the opening must leave room to grow')
+
+  const signalPath = await page.evaluate(async ({ fixture, beat }) => {
+    const [{ Score }, { instruments }, { scene }, { transmission }] = await Promise.all([
+      import('/src/music/score.ts'), import('/src/music/instruments.ts'),
+      import('/tests/audio/fixtures.mjs'), import('/tests/audio/measure.mjs'),
+    ])
+    // The sustained voices share both frequencies. Take the
+    // difference from a print with just the two calls muted.
+    const full = window.recording
+    const rate = full.sampleRate
+    const ctx = new OfflineAudioContext(2, 13 * rate, rate)
+    const bank = instruments(ctx)
+    const play = bank.play
+    bank.play = (note, ...args) => {
+      if (note.part !== 'motion') return play(note, ...args)
+    }
+    const score = new Score(ctx, undefined, bank)
+    for (let i = 0; i < 13 * 30; i++) score.update(scene(fixture, i / 30), i / 30)
+    const calls = await ctx.startRendering()
+    for (let ear = 0; ear < 2; ear++) {
+      const a = full.getChannelData(ear)
+      const b = calls.getChannelData(ear)
+      for (let i = 0; i < b.length; i++) b[i] = a[i] - b[i]
+    }
+    return transmission(full, beat, calls)
+  }, { fixture, beat: journey.beat })
+  const { outward, home, middle, before, after, retired } = signalPath
+  console.log('First signal and answer, dB', JSON.stringify({ outward, home, before, after, retired }))
+  checkReturns(outward, 1)
+  checkReturns(home, -1)
+  assert.ok(middle.filter(d => d > -14).length >= 21, 'lost the minor third between echoes')
+  assert.ok(before > -15 && after > -15 && retired < -19, 'missing or muddy semitone at the first change')
+}
+
+function checkReturns(line, side) {
+  const [call, first, second] = line
+  assert.ok(call.left * side > 2, 'direct sound missing')
+  assert.ok(first.left * side < -2, 'echo failed to travel')
+  assert.ok(second.left * side > 1, 'late echo missing')
+  assert.ok(first.level < call.level && second.level < first.level, 'returns must recede')
+  for (const tap of line) {
+    assert.ok(tap.level > -67 && tap.rise > 8, 'buried signal or unbroken tone')
+    assert.ok(tap.octave < -16, 'bright upper octave in the signal')
+    assert.ok(tap.balance > -26 && tap.balance < 0, 'signal inaudible or overwhelming the chord')
+  }
 }
 
 function star(signal) {
@@ -29,20 +93,25 @@ function star(signal) {
   assert.ok(loss > near[80] + 3, 'debris needs room to settle')
 }
 
-// Six bars per group on the directed route. Allow each pulse
-// to breathe, but keep climbing, even across the crossing.
-function crescendo(name, levels, rise, span = 40) {
-  const phrases = []
-  for (let t = 0; t < levels.length; t += span) {
-    const group = levels.slice(t, t + span)
-    const power = group.reduce((sum, db) => sum + 10 ** (db / 10), 0) / group.length
-    phrases.push(10 * Math.log10(power))
-  }
-  console.log(name, 'RMS', phrases.map(db => db.toFixed(2)).join(' '))
-  for (let i = 1; i < phrases.length; i++) {
-    assert.ok(phrases[i] > phrases[i-1], 'lost forward momentum after ' + (i * span))
-  }
-  assert.ok(phrases.at(-1) - phrases[0] >= rise, 'no sustained crescendo')
+function average(levels) {
+  const power = levels.reduce((sum, db) => sum + 10 ** (db / 10), 0) / levels.length
+  return 10 * Math.log10(power)
+}
+
+// The bank and the reflection lose whole sections of the ensemble.
+// Test the long arc and its ceiling separately from the audibility
+// of the chords and the pulse. A gain ramp alone must fail.
+function crescendo(name, levels, horizon) {
+  const end = average(levels.slice(-40))
+  const crossed = average(levels.slice(horizon, horizon + 40))
+  console.log(name, 'first and last 40 seconds inside, dBFS', crossed.toFixed(2), end.toFixed(2))
+  assert.ok(end - crossed > 2, 'the final phrases need to rise above the crossing')
+  assert.ok(end > -24.7 && end < -20, 'missing or overpowering arrival')
+  if (!horizon) return
+  const start = average(levels.slice(0, 20))
+  const departure = average(levels.slice(0, 80))
+  assert.ok(crossed - departure > 4, 'no development over the exterior')
+  assert.ok(end - start > 9 && end - start < 15, 'unbalanced overall rise')
 }
 
 function dive(signal, fixture) {
@@ -56,11 +125,14 @@ function dive(signal, fixture) {
   const inside = at.slice(horizon, singer)
   assert.ok(Math.min(...inside) > -34, 'passage fell silent before arrival')
   assert.ok(Math.min(...at.slice(singer - 2, tour?.seconds ?? singer + 9)) > -28, 'lost the last chord or the singer')
-  if (!tour) return crescendo('Passage', inside, 6)
+  if (!tour) return crescendo('Passage', inside, 0)
   assert.equal(at.length, tour.seconds)
-  const gap = at.findIndex((db, i) => db < -45 || (i > 0 && db < at[i-1] - 8))
+  // Keep a real lift from the downbeat to the next pair of bars.
+  console.log('First seven seconds, dBFS', at.slice(0, 7).join(' '))
+  assert.ok(at[6] >= at[0] + 7, 'missing opening swell')
+  const gap = at.findIndex((db, i) => i > 0 && (db < -45 || db < at[i-1] - 8))
   assert.equal(gap, -1, fixture + ' dropped out at second ' + gap)
-  crescendo(fixture, at.slice(0, singer), 18, 20)
+  crescendo(fixture, at.slice(0, singer), horizon)
 }
 
 // Repeat the actual approach with only the sung line omitted.
@@ -157,33 +229,46 @@ async function heldChord(page) {
   const { signal } = await mix(page, 'held', { seconds: 18, rate: 48000 })
   console.log('Held chord', signal.peak, signal.flat, signal.step, signal.over4400)
   assert.equal(signal.flat, 0, 'the strongest chord clipped in slow motion')
-  assert.ok(signal.peak < -1.1, 'no room above the sustained chord')
+  assert.ok(signal.peak < -5.5, 'no room above the sustained chord')
   assert.ok(signal.over4400 < -30, 'harsh upper harmonics during a hold')
 }
 
 async function checkTour(page, { horizon, singer }) {
-  const pad = await page.evaluate(async end => {
-    const { approachPad } = await import('/tests/audio/measure.mjs')
-    return approachPad(window.recording, end)
-  }, horizon)
-  console.log('Approach upper pad, dB relative to full mix', pad)
-  assert.ok(pad < -13.5, 'upper pad dominates the approach')
+  // The pair used to double D and A an octave up, particularly
+  // audible as a narrow 590 Hz ridge over the moving interior.
+  // Compare the last 80 s outside with seconds 120–200 inside.
+  const { bands, dyads } = await page.evaluate(async ({ horizon, beat }) => {
+    const { color, thirds } = await import('/tests/audio/measure.mjs')
+    const bands = [horizon, horizon + 200, horizon + 280].map(end => color(window.recording, end))
+    return { bands, dyads: thirds(window.recording, horizon, beat) }
+  }, { horizon, beat: journey.beat })
+  for (const { upperPad, concertA } of bands) {
+    console.log('Upper pad and 440 Hz band relative to the mix, dB', upperPad, concertA)
+    assert.ok(upperPad < -16, 'ringing upper layer')
+    assert.ok(concertA < -19, 'sustained A above the chord')
+  }
+  for (const { at, chord, rest } of dyads) {
+    console.log('Harmony at beat', at, 'active and retired pitches, dB', chord, rest)
+    assert.ok(Math.min(...chord) > -15, 'inaudible change of chord at beat ' + at)
+    assert.ok(Math.max(...rest) < -19, 'overlapping thirds at beat ' + at)
+  }
 
-  const { before, final } = await page.evaluate(async ({ beat, end }) => {
-    const { momentum } = await import('/tests/audio/measure.mjs')
-    return momentum(window.recording, beat, end)
+  const { before, final, drops } = await page.evaluate(async ({ beat, end }) => {
+    const { momentum, release } = await import('/tests/audio/measure.mjs')
+    return { ...momentum(window.recording, beat, end), drops: release(window.recording, end) }
   }, { beat: journey.beat, end: singer })
   console.log('Last two phrases, pulse depth in dB', before.toFixed(2), final.toFixed(2))
-  assert.ok(final > before, 'lost the pulse in the last twelve bars')
+  assert.ok(before > 1 && final > 2 && final > before, 'lost the pulse in the last twelve bars')
+  console.log('Release into each sung phrase, dB', drops.map(d => d.toFixed(2)).join(' '))
+  assert.equal(drops.length, 4, 'missing part of the refrain')
+  for (const drop of drops) assert.ok(drop > 1 && drop < 5, 'sung phrase lost the crest by ' + drop + ' dB')
 }
 
 async function listen(page, fixture, rate) {
   const { signal, render, p99 } = await mix(page, fixture, { rate })
-  check(signal)
-  if (fixture === 'star') {
-    star(signal)
-    assert.ok(signal.upperPad < -13.5, 'upper pad dominates free flight')
-  }
+  check(signal, fixture)
+  if (tours[fixture] || fixture === 'orbit' || fixture === 'star') await opening(page, signal, fixture)
+  if (fixture === 'star') star(signal)
   if (tours[fixture]) await checkTour(page, tours[fixture])
   if (fixture === 'entry' || tours[fixture]) dive(signal, fixture)
   const { seconds, ...summary } = signal

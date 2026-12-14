@@ -1,98 +1,124 @@
 import { chords, type Voicing } from './harmony.ts'
+import type { Scene } from './notation.ts'
+import { timing } from './timing.ts'
 
-// Bass, lower voice, two inner voices and a soft pair on top. Keep
-// the pair still as the middle opens from F/A to E/B to D/C over D.
 const voices = {
-  Dsus: chords.Dsus, Dm: chords.Dm, D5: chords.D5, D: chords.D, 'Bbmaj7/D': chords.BbD,
-  'Dm/C': chords.DmC, 'Bbmaj7': chords.Bb7, 'Dm/A': chords.DmA,
-  Cadd9: chords.C9, F: chords.F, Asus: chords.Asus,
-  'D6/9(no3)': [38, 45, 52, 59, 62, 69],
-  'D7(no3)':   [38, 45, 50, 60, 62, 69],
-  'Gm7/D':     [38, 43, 53, 58, 62, 67],
-  'G6/D':      [38, 43, 52, 59, 62, 67],
-  Gm7:         [31, 43, 53, 58, 62, 67],
-  G6:          [31, 43, 52, 59, 62, 67],
-  'G6/B':      [35, 43, 52, 59, 62, 67],
-  'C/E':       [40, 48, 52, 55, 60, 67],
-  A7sus4:      [33, 40, 50, 55, 64, 69],
-  Am7:         [33, 40, 48, 55, 64, 69],
-  A7:          [33, 40, 49, 55, 64, 69],
-  'A7/C#':     [37, 45, 52, 55, 64, 69],
+  'D#m': chords.Dsm, 'C#': chords.Cs, Bmaj7: chords.Bmaj7,
+  'A#m7': chords.Asm7, Amaj7: chords.Amaj7, 'G#m7': chords.Gsm7,
+  D5: chords.D5, Dsus: chords.Dsus, Dm: chords.Dm, Dm7: chords.Dm7, D: chords.D,
+  'Dm/C': chords.DmC, 'Dm/A': chords.DmA, 'Bb/D': chords.BbD, Bb: chords.Bb, Bbadd9: chords.Bb9,
+  'Gm/D': chords.GmD, 'G/D': chords.GD, Gm: chords.Gm, Gm7: chords.Gm7, G: chords.G,
+  C: chords.C, Cadd9: chords.C9, Csus: chords.Csus, 'C/E': chords.CE,
+  Cm: chords.Cm, 'Cm/Eb': chords.CmEb, Eb: chords.Eb, Eb6: chords.Eb6,
+  Bbm: chords.Bbm, 'Fm/C': chords.FmC, 'Fm/Ab': chords.FmAb,
+  F: chords.F, F6: chords.F6, 'F/C': chords.FC, 'F/A': chords.FA,
+  Am: chords.Am, Asus: chords.Asus, A: chords.A, 'A/C#': chords.ACs,
+  'A/E': [40, 45, 52, 57, 61, 69],
 } as const satisfies Record<string, Voicing>
 
 type Change = [beat: number, name: keyof typeof voices]
 export type Cue = Readonly<{ beat: number, name: keyof typeof voices, chord: Voicing }>
 
-// D and A hang over the whole descent. A becomes the major seventh
-// above B flat, then the bass takes it up without resolving to D.
-function fall(at: number, step: number): Change[] {
-  return [[at, 'Dm'], [at + step, 'Dm/C'], [at + 2 * step, 'Bbmaj7'], [at + 3 * step, 'Dm/A']]
+// D, C, B flat, A. Each time, give the descent a different ending.
+function fall(at: number, step: number, second: 'Dm/C' | 'Cadd9' = 'Dm/C'): Change[] {
+  return [[at, 'Dm'], [at + step, second], [at + 2 * step, 'Bb'], [at + 3 * step, 'Dm/A']]
 }
 
-// Optional eighteen bars. A low D anchors the entire opening.
-const visitor: Change[] = [
-  [0, 'Dsus'], [4, 'Dm'], [16, 'D6/9(no3)'], [24, 'Dm'], [32, 'D6/9(no3)'], [40, 'Bbmaj7/D'],
-  [48, 'D6/9(no3)'], [56, 'Dm'], [64, 'Gm7/D'], [68, 'D6/9(no3)'],
-]
+// The G sharp in A sharp minor stays put until the end of
+// the phrase, including the inversion and both C sharps.
+function descent(...beats: [number, number, number, number, number, number, number, number]): Change[] {
+  const names = ['D#m', 'C#', 'Bmaj7', 'A#m7', 'Amaj7', 'G#m7', 'C#', 'C#'] as const
+  return names.map((name, i) => [beats[i], name])
+}
 
+// Write the two routes separately. In the longer one the A natural
+// arrives as the star tears, and the first D minor as we surf the
+// disk. In the shorter one we reach D minor at the start of the bank.
+// E sharp becomes F without lifting in either performance.
+const visitor = [...descent(0, 16, 32, 48, 60, 80, 96, 104), ...fall(112, 8, 'Cadd9')]
+const short = descent(0, 16, 24, 32, 40, 48, 56, 64)
 const approach: Change[] = [
-  // The bass finally moves, one step every three measures.
-  [0, 'Dsus'], ...fall(4, 12), [48, 'Asus'],
-  // Answer the fall with a rising bass. Over G the two inner parts
-  // move a semitone apart, F down to E and B flat up to B natural.
-  [56, 'Gm7'], [64, 'G6'], [72, 'Dm/A'], [80, 'Bbmaj7'], [88, 'Cadd9'],
-  [96, 'Dm'], [104, 'D6/9(no3)'], [110, 'D7(no3)'], [116, 'Gm7/D'], [122, 'G6/D'],
-  // The same descent at double speed. Carry the suspended second
-  // through the horizon, leaving the third unheard across the join.
-  ...fall(128, 6), [152, 'Gm7'], [156, 'Asus'], [164, 'Dsus'],
+  ...fall(72, 8, 'Cadd9'),
+  [104, 'Bb/D'], [110, 'Gm/D'], [116, 'G/D'], [122, 'Gm/D'],
+  ...fall(128, 6), [152, 'Gm'], [156, 'Asus'], [164, 'Dsus'],
 ]
 
 const passage: Change[] = [
-  // The first change completes the suspension from outside. The answer
-  // climbs past D this time, through E in the bass to the relative major.
-  [0, 'Dsus'], ...fall(6, 6), [30, 'Gm7'], [36, 'G6'], [42, 'Dm/A'],
-  [48, 'Bbmaj7'], [54, 'Cadd9'], [60, 'C/E'], [64, 'F'],
-  // B natural slips between C and B flat on the way down.
-  [70, 'Dm'], [76, 'Dm/C'], [82, 'G6/B'], [88, 'Bbmaj7'], [94, 'Dm/A'],
-  [100, 'Gm7'], [106, 'G6'], [112, 'Cadd9'], [116, 'C/E'], [120, 'F'],
-  [124, 'Dm'], [128, 'D6/9(no3)'], [132, 'D7(no3)'], [136, 'Gm7/D'], [140, 'G6/D'],
+  // Leave the same open chord on both sides of the horizon.
+  // Only the first light lets the third back in.
+  [0, 'Dsus'], ...fall(8, 6, 'Cadd9'), [32, 'Gm'],
+  // D to D flat to C above the same F. The third of B flat
+  // falls before the bass does, on the first approach to F.
+  [38, 'Bb'], [44, 'Bbm'], [50, 'F/A'], [56, 'F/C'], [60, 'C/E'], [64, 'F6'], [68, 'F'],
 
-  // A chord per bar. Let the listener expect the return to minor,
-  // then slip the new leading tone up to D over B flat instead.
-  ...fall(144, 4), [160, 'Asus'], [164, 'Gm7'], [168, 'G6'],
-  [172, 'Cadd9'], [176, 'C/E'], [180, 'F'],
-  [184, 'Dm'], [188, 'Dm/C'], [192, 'G6/B'], [196, 'Bbmaj7'], [200, 'Dm/A'],
-  [204, 'Asus'], [208, 'A7sus4'], [212, 'Am7'], [216, 'A7sus4'], [220, 'A7'],
-  [224, 'Bbmaj7'], [228, 'Cadd9'], [232, 'Dm'], [236, 'D6/9(no3)'],
-  [240, 'D7(no3)'], [244, 'Gm7/D'], [248, 'G6/D'], [252, 'D6/9(no3)'],
+  // Hold C as the bass descends. The first rotating wall
+  // arrives on the ninth above B flat, six beats early. Raise
+  // C into D as the vault fills the screen. The bass keeps
+  // falling to G, then turns up, a step every two beats.
+  [72, 'C/E'], [78, 'Dm7'], [82, 'C'], [84, 'Bbadd9'], [90, 'Bb'],
+  [94, 'F/A'], [98, 'Gm7'], [104, 'F/A'], [106, 'Bb'], [108, 'Cadd9'],
+  [110, 'Dm'], [112, 'Csus'], [116, 'C'], [120, 'Cm'],
+  [124, 'Eb'], [128, 'Cm/Eb'], [132, 'Gm/D'], [136, 'G/D'], [140, 'Gm/D'],
 
-  // Three beats against the unchanged four. The second false cadence
-  // pulls the bass back up to F, then it falls twice in quick succession.
-  ...fall(256, 3), [268, 'Gm7'], [271, 'G6'], [274, 'Asus'], [277, 'A7sus4'],
-  [280, 'A7'], [283, 'Bbmaj7'], [286, 'Cadd9'], [289, 'C/E'], [292, 'F'],
-  [295, 'Dm'], [298, 'Dm/C'], [301, 'G6/B'], [304, 'Bbmaj7'],
-  [306, 'Dm/A'], [308, 'Gm7'], [310, 'Asus'], ...fall(312, 2),
+  // Now the same inflection moves from E in the middle to A
+  // above it. F minor keeps the A flat. E flat lets it go.
+  ...fall(144, 4, 'Cadd9'), [160, 'Asus'], [164, 'Am'], [168, 'F/C'],
+  [172, 'Fm/C'], [176, 'Cm'], [180, 'Eb6'], [184, 'Eb'],
 
-  // Four bars to the singer. Move the leading tone into the bass.
-  // Resolve onto a bare fifth. F# enters only with the first syllable.
-  [320, 'Asus'], [322, 'A7sus4'], [324, 'Am7'], [326, 'A7sus4'], [328, 'A7/C#'],
+  // Lower the third of E flat into the opening D sharp minor.
+  // In the galaxy the bass now falls against three beats in four.
+  ...descent(188, 196, 204, 212, 220, 228, 236, 244),
+  [248, 'Dm'], [252, 'Asus'],
+
+  // Three beats against four. A minor suspends on D, then
+  // C sharp resolves upward into D at contact. Seven beats
+  // later the front arrives on the first step of the ascent.
+  ...fall(256, 3, 'Cadd9'), [268, 'Gm'], [271, 'Gm7'], [274, 'Dm/A'], [277, 'Asus'],
+  [280, 'A'], [283, 'Bb'], [286, 'Csus'], [289, 'C'], [292, 'Am'],
+  [295, 'Asus'], [298, 'A'], [timing.contact, 'Dm'], [304, 'Dm/C'], [306, 'Bb'],
+
+  // The last four bars answer every falling bass with one scale
+  // upwards. F major opens into a new register just once. Fold
+  // the bass back through E and C sharp. Only D and A remain.
+  [timing.front, 'Gm7'], [310, 'F/A'], [312, 'Bb'], [314, 'Cadd9'], [316, 'Dm'],
+  [318, 'C/E'], [320, 'F'], [322, 'Gm'], [324, 'Asus'], [326, 'A/E'], [328, 'A/C#'],
   [332, 'D5'], [336, 'D'],
 ]
 
+// At just three returns, exchange the inner third and upper D.
+// A–F, G–E, F–D span sixths. Neither voice ever reaches A4.
+const ascent: Partial<Record<number, Voicing>> = {
+  318: [40, 48, 55, 60, 64, 67],
+  320: [41, 48, 57, 60, 65, 69],
+  322: [43, 50, 55, 58, 62, 67],
+  324: [45, 50, 52, 57, 62, 69],
+}
+
+function placement(beat: number, name: keyof typeof voices): Voicing {
+  if (name === 'Bb' && beat === 38) return chords.BbOpen
+  if (name === 'Dm' && [8, 144, 256].includes(beat)) return [38, 45, 50, 57, 65, 69]
+  if (name === 'Cadd9' && [14, 148, 259].includes(beat)) return [36, 43, 50, 55, 64, 67]
+  return ascent[beat] ?? voices[name]
+}
+
 function cues(changes: Change[], offset = 0): readonly Cue[] {
-  return changes.map(([beat, name]) => ({ beat: beat + offset, name, chord: voices[name] }))
+  return changes.map(([beat, name]) => ({
+    beat: beat + offset, name, chord: changes === passage ? placement(beat, name) : voices[name],
+  }))
 }
 
 const extension = 18 * 4
 const compact = 42 * 4
 
-// Section-local beat offsets, including the D major downbeat at 280 s.
-// The two exterior paths end on the same voicing that begins the fall.
 export const journey = {
-  beat: 60 / 72,
+  ...timing,
   extension,
   horizon: { compact, exterior: compact + extension },
-  compact: cues(approach),
+  compact: cues([...short, ...approach]),
   exterior: [...cues(visitor), ...cues(approach, extension)],
   interior: cues(passage),
 } as const
+
+export function shortRoute(tour: Scene['tour']) {
+  return tour !== undefined && tour.cue - tour.elapsed > extension * timing.beat / 2
+}

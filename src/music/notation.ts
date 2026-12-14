@@ -11,7 +11,13 @@ export type Scene = {
   tour?: { elapsed: number, cue: number }
   descent?: number
   heading: number
+  // Sine of elevation and radial speed towards the hole in units of c.
+  altitude?: number
+  inbound?: number
   rate: number
+  // Live transport fixes the written tempo. Offline callers may
+  // omit this to conduct a passage with the picture clock.
+  playback?: 1
 }
 
 export const turn = 2 * Math.PI
@@ -21,24 +27,31 @@ export const swell = (x: number, at: number, spread: number) => Math.exp(-(((x -
 
 // Each section has one continuous fader. The only soloist is the
 // singing singularity, after the entire instrumental descent.
-export type Part = 'depth' | 'field' | 'glow' | 'pair' | 'air' | 'choir' | 'pedal' | 'tide' | 'weight' | 'wake' | 'band' | 'solo'
-export type Tone = 'sub' | 'swell' | 'pad' | 'halo' | 'pulse' | 'choir' | 'aura' | 'glass' | 'tide' | 'veil' | 'vocal'
+export type Part = 'depth' | 'field' | 'glow' | 'pair' | 'air' | 'choir' | 'pedal' | 'tide' | 'weight' | 'wake' | 'band' | 'solo' | 'motion'
+export type Tone = 'sub' | 'swell' | 'pad' | 'halo' | 'pulse' | 'choir' | 'aura' | 'glass' | 'tide' | 'veil' | 'bloom' | 'vocal'
 
-export type Note = {
-  part: Part
-  tone: Tone
+export type Timbre = 'drop' | 'tread' | 'lift' | 'spark'
+
+type Mark = {
   at: number
   key: number
   length: number
   level: number
   pan: number
   word: string
+  suspended?: boolean
   legato?: { attack: number, release: number }
 }
 
+export type Voice = Mark & { part: Part, tone: Tone, delay?: undefined }
+export type Stroke = Mark & { part: 'motion', tone: Timbre, delay: number }
+export type Note = Voice | Stroke
+
 export function staff(notes: Note[], part: Part, tone: Tone) {
   return (at: number, key: number, length: number, level: number, pan = 0, word = '') => {
-    notes.push({ part, tone, at, key, length, level, pan, word })
+    const note: Voice = { part, tone, at, key, length, level, pan, word }
+    notes.push(note)
+    return note
   }
 }
 

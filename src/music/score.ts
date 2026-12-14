@@ -7,16 +7,13 @@ import { flightMix, passageMix } from './dynamics.ts'
 import { Ensemble } from './ensemble.ts'
 import { instruments, type Instruments } from './instruments.ts'
 import { orbit } from './orbit.ts'
-import { passage } from './passage.ts'
+import { performanceFor } from './passage.ts'
+import { Playback, position } from './playback.ts'
 import { entrance } from './voice.ts'
 import type { Movement, Scene } from './notation.ts'
 
 const curtain = HORIZON + entrance
 const stageLead = STAGE_STEP + 0.02
-
-function playhead(scene: Scene) {
-  return scene.descent === undefined ? scene.tour?.cue : HORIZON + scene.descent
-}
 
 // Cover the next capped flight step even on a very slow display.
 // At the stage, cover the longest frame in real time.
@@ -26,8 +23,8 @@ function ahead(scene: Scene, pace: number) {
 }
 
 // Onset and release live on the sample clock, even when graphics miss a
-// frame. Free flight is autonomous. On the tour and below the horizon
-// articulation follows camera time without transposing the players.
+// frame. Free flight is autonomous. A directed scene supplies the
+// current passage on the music clock, in seconds at written tempo.
 function queue(players: Ensemble, score: Movement, from: number, to: number, time: number, speed: number, now: number) {
   // Skip entire missed cycles after a hidden tab or a long frame.
   const first = Math.max(from, time - score.longest)
@@ -35,6 +32,7 @@ function queue(players: Ensemble, score: Movement, from: number, to: number, tim
 }
 
 export class Score {
+  private clock = new Playback()
   private stage: Stage
   private instruments: Instruments
   private players?: Ensemble
@@ -61,6 +59,7 @@ export class Score {
 
   quiet(now = this.stage.ctx.currentTime) {
     if (this.silent) return
+    this.clock.pause()
     this.stage.master.gain.setTargetAtTime(0, now, 0.023)
     this.retired?.release(now, 0.044)
     this.players?.release(now, 0.18)
@@ -97,7 +96,7 @@ export class Score {
   }
 
   // The optional encounter takes eighteen bars. Both edits share the
-  // first bar, so skipping it doesn't require a single new attack.
+  // first four bars. No fresh attack is needed during the cut.
   private pickup(scene: Scene) {
     const tour = scene.tour
     if (!tour || tour.elapsed >= 4 || this.lastTime >= 3) return
@@ -157,8 +156,9 @@ export class Score {
 
   // OfflineAudioContext can prepare the identical automation in advance
   // by supplying the timestamp of each frame before startRendering().
-  update(scene: Scene, now = this.stage.ctx.currentTime) {
-    const cue = playhead(scene)
+  update(frame: Scene, now = this.stage.ctx.currentTime) {
+    const scene = this.clock.read(frame, now)
+    const cue = position(scene)
     const directed = cue !== undefined
     const change = !this.players || directed !== this.directed
     if (!this.silent && !change && this.hold(cue, now)) return
@@ -178,7 +178,7 @@ export class Score {
     }
     if (directed) {
       passageMix(players, scene, time, now)
-      queue(players, passage, this.next, end, time, speed, now)
+      queue(players, performanceFor(scene.tour), this.next, end, time, speed, now)
       players.follow(now, time, speed)
       this.sing(players, time, end, now)
     } else {

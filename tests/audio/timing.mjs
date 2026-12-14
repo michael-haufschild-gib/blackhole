@@ -25,13 +25,27 @@ function listen(ctx) {
 
 // Record the work between yields separately from time spent waiting.
 export async function slicesDuring(prepare) {
-  const schedule = window.setTimeout
+  const Channel = window.MessageChannel
+  const timer = window.setTimeout
   const intervals = []
   let start = performance.now()
+  const resume = () => { start = performance.now() }
+  const pause = () => intervals.push(performance.now() - start)
+  window.MessageChannel = class extends Channel {
+    constructor() {
+      super()
+      const post = this.port2.postMessage.bind(this.port2)
+      this.port2.postMessage = (...args) => {
+        pause()
+        post(...args)
+      }
+      this.port1.addEventListener('message', resume)
+    }
+  }
   window.setTimeout = (task, ms, ...args) => {
-    intervals.push(performance.now() - start)
-    return schedule(() => {
-      start = performance.now()
+    pause()
+    return timer(() => {
+      resume()
       task(...args)
     }, ms)
   }
@@ -40,7 +54,8 @@ export async function slicesDuring(prepare) {
     intervals.push(performance.now() - start)
     return { result, intervals }
   } finally {
-    window.setTimeout = schedule
+    window.MessageChannel = Channel
+    window.setTimeout = timer
   }
 }
 

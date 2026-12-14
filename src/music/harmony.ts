@@ -1,66 +1,104 @@
-import { staff, type Note } from './notation.ts'
+import { staff, type Note, type Part, type Tone } from './notation.ts'
+import { timing } from './timing.ts'
+import { freePart } from './phrasing.ts'
 
-// The last two pitches are the two soft synth tones. A common top
-// tone can float over several bass changes. All six voices have the
-// same harmonic rhythm. Nothing steps forward to play a tune.
+// Six possible placements, from the bass up. The score chooses
+// which to play, and which registers to leave empty.
 export type Voicing = readonly [number, number, number, number, number, number]
 export const chords = {
-  Dm:   [38, 45, 53, 57, 62, 69],
-  Dm9:  [38, 45, 53, 57, 64, 69],
+  // D sharp minor. Leave almost two octaves under each major
+  // seventh. Put B under G sharp minor so that none of these
+  // voices needs to leap, including the bass.
+  Dsm:   [39, 46, 54, 58, 63, 70],
+  Cs:    [37, 44, 53, 56, 61, 68],
+  Bmaj7: [35, 42, 51, 58, 63, 66],
+  Asm7:  [34, 41, 49, 56, 61, 65],
+  Amaj7: [33, 40, 49, 56, 61, 64],
+  Gsm7:  [35, 42, 51, 56, 59, 66],
   D5:   [38, 45, 50, 57, 62, 69],
   Dsus: [38, 45, 50, 57, 64, 69],
-  D:    [38, 45, 54, 57, 62, 69],
+  Dm:   [38, 45, 53, 57, 62, 69],
   DmA:  [33, 41, 50, 57, 62, 69],
+  Dm7:  [38, 45, 53, 57, 60, 69],
   DmC:  [36, 45, 53, 57, 62, 69],
+  D:    [38, 45, 54, 57, 62, 69],
   C:    [36, 43, 52, 55, 60, 67],
   C9:   [36, 43, 52, 55, 62, 67],
   Csus: [36, 43, 50, 55, 62, 67],
-  CE:   [40, 43, 52, 55, 60, 67],
-  Bb:   [34, 41, 50, 53, 62, 65],
-  Bb7:  [34, 41, 50, 57, 62, 69],
-  BbD:  [38, 46, 53, 58, 62, 69],
-  Gm:   [31, 41, 50, 58, 62, 65],
-  Gm9:  [31, 41, 50, 58, 62, 69],
+  CE:   [40, 48, 52, 55, 60, 67],
+  Bb:   [34, 41, 50, 53, 62, 70],
+  Bb9:  [34, 41, 50, 53, 60, 70],
+  BbD:  [38, 46, 53, 58, 62, 70],
+  BbOpen: [34, 41, 53, 58, 62, 70],
+  Bbm:  [34, 41, 53, 58, 61, 70],
+  Cm:   [36, 43, 51, 55, 60, 67],
+  CmEb: [39, 43, 51, 55, 60, 67],
+  Eb6:  [39, 46, 51, 55, 60, 70],
+  Eb:   [39, 46, 51, 55, 63, 70],
+  Ab:   [32, 44, 51, 56, 60, 68],
+  FmC:  [36, 44, 53, 56, 60, 68],
+  FmAb: [32, 41, 53, 56, 60, 68],
+  Gm:   [31, 43, 50, 58, 62, 67],
+  GmD:  [38, 43, 55, 58, 62, 67],
+  Gm7:  [31, 43, 53, 58, 62, 67],
   G:    [31, 43, 50, 59, 62, 67],
-  Gd:   [38, 43, 50, 59, 62, 67],
+  GD:   [38, 43, 55, 59, 62, 67],
   F:    [41, 48, 53, 57, 60, 69],
-  FC:   [36, 41, 53, 57, 60, 69],
-  FA:   [33, 41, 48, 57, 60, 69],
-  Eb:   [39, 46, 51, 55, 62, 67],
-  EbB:  [34, 43, 51, 55, 62, 67],
+  F6:   [41, 48, 53, 57, 62, 69],
+  FC:   [36, 45, 53, 57, 60, 69],
+  FA:   [33, 41, 53, 57, 60, 69],
   Am:   [33, 40, 52, 57, 60, 67],
   Asus: [33, 40, 50, 57, 62, 69],
   A:    [33, 40, 52, 57, 61, 69],
+  ACs:  [37, 45, 52, 57, 64, 69],
 } as const satisfies Record<string, Voicing>
 
-export function layer(notes: Note[], time: number, length: number, chord: Voicing) {
-  const [bass, lower, inner, upper, a, b] = chord
-  const depth = staff(notes, 'depth', 'swell')
-  const field = staff(notes, 'field', 'pad')
-  const shine = staff(notes, 'glow', 'halo')
-  const pair = staff(notes, 'pair', 'pulse')
-  const air = staff(notes, 'air', 'pulse')
-  const choir = staff(notes, 'choir', 'choir')
-  // Overlap the old and new voicings. Release from the bottom up and
-  // leave the most diffuse partials hanging across the change.
-  const tail = Math.min(2.64, length * 0.82)
-  depth(time, bass, length + tail * 0.79, 0.124)
-  depth(time, lower, length + tail * 0.76, 0.058, 0.17)
-  field(time, inner, length + tail, 0.067, -0.59)
-  field(time, inner, length + tail * 0.93, 0.048, 0.62)
-  field(time, upper, length + tail, 0.056, 0.49)
-  field(time, upper, length + tail * 0.91, 0.045, -0.7)
-  shine(time, bass + 12, length + tail, 0.071, -0.19)
-  shine(time, lower + 12, length + tail, 0.049, 0.45)
-  shine(time, inner + 12, length + tail, 0.037, -0.64)
-  shine(time, upper + 12, length + tail, 0.027, 0.68)
-  pair(time, a, length + tail, 0.068, -0.31)
-  pair(time, b, length + tail, 0.049, 0.28)
-  air(time, a + 12, length + tail, 0.013, 0.68)
-  air(time, b + 12, length + tail, 0.009, -0.69)
-  // The final layer opens a second register over the inner voices.
-  // Keep its outer voices wide and the fifth at the center.
-  choir(time, inner + 12, length + tail, 0.043, 0.78)
-  choir(time, upper + 12, length + tail, 0.039, -0.73)
-  choir(time, lower + 24, length + tail, 0.031, -0.11)
+// Let the top note of the opening resolve a dotted eighth after
+// the bass. A ninth, another ninth, then a fourth. The long C over
+// the falling scale also becomes a ninth before resolving up to D.
+export function suspension(previous: Voicing, next: Voicing | undefined, voice: number) {
+  if (voice !== 4) return 0
+  if (previous === chords.Bb9 && next === chords.Bb) return 0.75
+  if (previous === chords.Dsm && next === chords.Cs) return 0.75
+  if (next === chords.Bmaj7 || next === chords.Asm7) return 0.75
+  return 0
+}
+
+type Line = [part: Part, tone: Tone, degree: number, octave: number, level: number, pan: number]
+
+// Free flight changes colour on its own clock. The oncoming pilot
+// can also draw a separate open fifth into focus at any moment.
+const lines: Line[] = [
+  ['depth', 'swell', 0, 0, 0.105, 0],
+  ['depth', 'swell', 1, 0, 0.064, 0.15],
+  ['field', 'pad', 2, 0, 0.073, -0.45],
+  ['pair', 'pulse', 3, 0, 0.078, 0.48],
+  ['pair', 'pulse', 4, 0, 0.036, -0.38],
+  ['pedal', 'sub', 0, -1, 0.085, 0],
+  ['tide', 'tide', 0, 0, 0.13, 0.09],
+  ['glow', 'halo', 0, 1, 0.089, -0.31],
+  ['glow', 'halo', 1, 1, 0.074, 0.49],
+  ['air', 'glass', 5, -1, 0.041, -0.55],
+  ['choir', 'choir', 2, 0, 0.055, 0.59],
+]
+
+type Change = { chord: Voicing, drone: number, beat: number, time: number, span: number }
+
+export function layer(notes: Note[], changes: Change[]) {
+  for (const [part, tone, degree, octave, level, pan] of lines) {
+    const play = staff(notes, part, tone)
+    const pitches = changes.map(({ chord, drone, beat }, i) => {
+      if (part === 'pedal' && !drone && !changes[(i+1) % changes.length].drone) return
+      if (freePart(part, pan, beat)) return chord[degree] + 12 * octave
+    })
+    let at = 0
+    for (const [i, pitch] of pitches.entries()) {
+      if (pitch === pitches[i+1]) continue
+      const { time, span, chord } = changes[i]
+      const hold = suspension(chord, changes[i+1]?.chord, degree)
+      const end = time + span + hold * timing.beat
+      if (pitch !== undefined) play(at, pitch, end - at, level, pan).suspended = hold > 0
+      at = end
+    }
+  }
 }

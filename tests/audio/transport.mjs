@@ -71,20 +71,20 @@ async function measureClock(crossing) {
     }
     return { rate, gap, attacks: tones.length }
   }
-  // The lower of the two delayed tones is tied for over two minutes.
-  // A small speed change must move its release with the picture.
-  const { passage: movement } = await import('/src/music/passage.ts')
+  // The high D after the chromatic descent is tied for 31 bars.
+  // In a conducted performance its release follows the picture.
+  const { passage: movement, performanceFor } = await import('/src/music/passage.ts')
   const { Director, HORIZON, ENCOUNTER } = await import('/src/flight/tour.ts')
   const { hz } = await import('/src/music/notation.ts')
-  const tie = movement.notes.find(n => n.part === 'pair' && n.at < 75 && n.at + n.length > 195)
+  const tie = movement.notes.find(n => n.part === 'pair' && n.key === 62 && n.at + n.length > 195 && n.length > 100)
   function sustain(start, rate) {
     score.update(scene('orbit', 0), start - 1)
     const from = events.length
     let now = start
     const until = tie.at + tie.length
-    let cue = 75
+    let cue = tie.at + 3
     while (cue < until + 1) {
-      const speed = cue < 85 ? 1 : rate
+      const speed = cue < tie.at + 13 ? 1 : rate
       score.update({ ...scene('orbit', 0), tour: { cue, elapsed: cue }, rate: speed }, now)
       now += 0.05
       cue += 0.05 * speed
@@ -93,8 +93,8 @@ async function measureClock(crossing) {
     const first = instruments(from).filter(e => e.time === start && Math.abs(e.pitch - hz(tie.key)) < 0.002)
     return first[0].end - (now - (cue - until) / rate)
   }
-  // Listen to the D2 through the compact pickup and across the full opening.
-  // A fresh D at the same pitch can audibly double or cancel the first.
+  // Listen to the sustained bass across the compact pickup and
+  // through each uninterrupted shot along the star's approach.
   function pickup(start, at) {
     score.update(scene('orbit', 0), start - 1)
     const from = events.length
@@ -107,29 +107,32 @@ async function measureClock(crossing) {
       const now = start + director.elapsed - edit + 2
       score.update({ ...scene('orbit', 0), tour: director.score }, now)
     }
+    const cue = at || edit + ENCOUNTER
+    const root = performanceFor(director.score).notes.find(n => n.part === 'depth' && !n.pan && n.at <= cue && n.at + n.length > cue)
     const held = instruments(from).some(e =>
-      Math.abs(e.pitch - hz(38)) < 0.002 && e.time < start + 1.75 && e.end > start + 3.75)
+      Math.abs(e.pitch - hz(root.key)) < 0.002 && e.time < start + 1.75 && e.end > start + 3.75)
     return { at, held }
   }
-  // The first falling bass note is the same cue on both routes.
+  // Both routes share the last D to C change on the disk.
   // It must land once even across a mute or a stalled display.
-  const bass = movement.notes.find(n => n.part === 'depth' && n.key === 36)
-  function recovery(start, { mode, first = bass.at - 14, rate = 1, wall = 0.05, shift = 0 }) {
+  const shorter = performanceFor({ elapsed: 3, cue: ENCOUNTER + 3 })
+  const bass = shorter.notes.find(n => n.part === 'depth' && n.key === 36)
+  function recovery(start, { mode, first = bass.at - 6, rate = 1, wall = 0.05, shift = 0 }) {
     score.update(scene('orbit', 0), start - 1)
     const from = events.length
     const step = Math.min(wall, 0.065) * rate
     for (let i = 0; first + i * step < bass.at + 1; i++) {
       const cue = first + i * step
       const elapsed = mode === 'compact' ? cue - ENCOUNTER : cue
-      if (mode === 'mute' && cue >= first + 3 && cue < first + 7) {
-        score.quiet(start + 3)
+      if (mode === 'mute' && cue >= first + 1.5 && cue < first + 4) {
+        score.quiet(start + 1.5)
         continue
       }
-      const now = start + i * wall + (cue >= first + 7 ? shift : 0)
+      const now = start + i * wall + (cue >= first + 4 ? shift : 0)
       score.update({ ...scene('orbit', 0), tour: { elapsed, cue }, rate }, now)
     }
     const notes = instruments(from)
-    const through = start + (mode === 'full' ? 11 : 2)
+    const through = start + (mode === 'full' ? 5 : 1)
     const held = notes.some(e => Math.abs(e.pitch - hz(38)) < 0.002 && e.time === start && e.end > through)
     const falls = notes.filter(e => Math.abs(e.pitch - hz(bass.key)) < 0.002)
     const errors = falls.map(e => {
@@ -179,14 +182,14 @@ async function measureClock(crossing) {
   const slow = [0.1, 1, 2].map((rate, i) => passage(10 + i * 250, rate))
   const songs = [[60, 0.085], [60, 0.045], [8, 0], [3, 0]].map(([fps, shift], i) => song(800 + 100 * i, fps, shift))
   const ties = [0.9, 1.1].map((rate, i) => sustain(1400 + 200 * i, rate))
-  const pickups = [0, 9, 38, 54, 61, 65].map((at, i) => pickup(2000 + 8 * i, at))
+  const pickups = [0, 9, 38, 54, 61, 64].map((at, i) => pickup(2000 + 8 * i, at))
   const returns = [
-    { mode: 'full', first: 18 }, { mode: 'late', first: 67 }, { mode: 'compact', first: 66 },
-    { mode: 'mute', shift: -3.8 }, { mode: 'clock jump', shift: 3 },
+    { mode: 'full' }, { mode: 'late', first: bass.at - 3.5 }, { mode: 'compact', first: bass.at - 5.5 },
+    { mode: 'mute', shift: -2.3 }, { mode: 'clock jump', shift: 3 },
     { mode: 'fast', rate: 2 }, { mode: '8 fps', wall: 0.125 },
     { mode: '3 fps', wall: 1/3 }, { mode: '2 fps', wall: 0.5 },
   ].map((settings, i) => recovery(2080 + 115 * i, settings))
-  // Let the real camera accelerate back to normal speed. The high A
+  // Let the real camera accelerate back to normal speed. The middle A
   // continues through the whole ramp. A display slower than 2 fps
   // should still be following it without attacking the same chord.
   const { Descent, REFOCUS, FLIGHT_STEP, STAGE_STEP } = await import('/src/flight/descent.ts')
@@ -204,21 +207,92 @@ async function measureClock(crossing) {
       now += 1 / fps
     }
     const notes = instruments(from)
-    const continuous = notes.some(e => Math.abs(e.pitch - hz(69)) < 0.002 && e.time === start && e.end >= now - 1 / fps)
+    const continuous = notes.some(e => Math.abs(e.pitch - hz(57)) < 0.002 && e.time === start && e.end >= now - 1 / fps)
     return { rate, fps, continuous, starts: notes.length }
   }
   const ramps = [[0.1, 60], [0.5, 8], [2, 2], [0.1, 1.8]].map(([rate, fps], i) => approach(3200 + 180 * i, rate, fps))
   const staggered = hesitation(3960)
-  // The first compact chord contains a tie lasting over two
-  // minutes. At a tenth speed on a 2 fps display do not schedule
-  // hours of oscillator automation from a single frame.
-  const small = new Director()
-  for (let i = 0; small.elapsed < 3.55; i++) {
-    small.advance(0.1 * FLIGHT_STEP, Infinity)
-    score.update({ ...scene('orbit', 0), tour: small.score, rate: 0.1 }, 4000 + i * 0.5)
+  // Enter the 31-bar tie at a tenth speed on a 2 fps display.
+  // Never schedule minutes of pitch automation from a single frame.
+  for (let i = 0; i < 546; i++) {
+    const cue = tie.at + 0.1 * FLIGHT_STEP * i
+    const tour = { elapsed: cue, cue }
+    score.update({ ...scene('orbit', 0), tour, rate: 0.1 }, 4000 + i * 0.5)
   }
   const { step, over4400 } = measure(await ctx.startRendering())
   return { opening, slow, songs, staggered, ties, pickups, returns, ramps, longest, step, over4400 }
+}
+
+// Null the stereo output of a normal launch against the same
+// launch with changing visual speed. Keep the flight inputs equal
+// so a turn or a stellar event cannot affect the comparison.
+async function independent() {
+  const [{ Score }, { scene }, { ENCOUNTER }, { Descent, REFOCUS }, { entrance }, { dance }] = await Promise.all([
+    import('/src/music/score.ts'), import('/tests/audio/fixtures.mjs'), import('/src/flight/tour.ts'),
+    import('/src/flight/descent.ts'), import('/src/music/voice.ts'), import('/src/music/dance.ts'),
+  ])
+  const base = { ...scene('orbit', 0), playback: 1 }
+  async function render(compact, change, fps) {
+    const ctx = new OfflineAudioContext(2, 6 * 48000, 48000)
+    const score = new Score(ctx)
+    let elapsed = 0
+    for (let i = 0; i < 6 * fps; i++) {
+      const seconds = i / fps
+      const rate = change ? [1, 2, 4, 1, 0.1, 1][Math.floor(seconds)] : 1
+      if (i) elapsed += Math.min(0.065, 1 / fps) * rate
+      const cue = elapsed + (compact && elapsed >= 2.5 ? ENCOUNTER : 0)
+      score.update({ ...base, rate, tour: { elapsed, cue } }, seconds)
+    }
+    return ctx.startRendering()
+  }
+  async function difference(compact, fps) {
+    const reference = await render(compact, false, fps)
+    const changed = await render(compact, true, fps)
+    let power = 0, error = 0
+    for (let ear = 0; ear < 2; ear++) {
+      const x = reference.getChannelData(ear), y = changed.getChannelData(ear)
+      for (let i = 0; i < x.length; i++) {
+        power += x[i] ** 2
+        error += (x[i] - y[i]) ** 2
+      }
+    }
+    return 10 * Math.log10(Math.max(1e-16, error / power))
+  }
+
+  // Wait for the physical stage before the first sung vowel,
+  // even when the instrumental passage has already wrapped.
+  const expected = dance.notes.filter(n => n.part === 'solo' && n.at < 6)
+  function sing(speed) {
+    const ctx = new OfflineAudioContext(2, 128, 48000)
+    const heard = []
+    const make = ctx.createBufferSource.bind(ctx)
+    ctx.createBufferSource = () => {
+      const source = make()
+      const start = source.start.bind(source)
+      source.start = (at, offset) => {
+        if (source.buffer.sampleRate === 24000) heard.push(at)
+        start(at, offset)
+      }
+      return source
+    }
+    const score = new Score(ctx)
+    const dive = new Descent([0, 0, 1])
+    dive.elapsed = REFOCUS - 4
+    let first
+    for (let i = 0; dive.elapsed < entrance + 6; i++) {
+      const now = i / 30
+      const rate = dive.rate(speed)
+      if (!dive.steerable) first ??= now + entrance - dive.elapsed
+      score.update({ ...base, descent: dive.elapsed, rate }, now)
+      dive.update(rate / 30, { yaw: 0, pitch: 0 })
+    }
+    const line = heard.filter(t => t < first + 6 - 1e-6)
+    const drift = line.map((t, i) => Math.abs(t - first - (expected[i]?.at ?? 0)))
+    return { speed, expected: expected.length, heard: line.length, worst: Math.max(...drift) }
+  }
+  const errors = []
+  for (const fps of [30, 8]) errors.push(await difference(false, fps), await difference(true, fps))
+  return { errors, songs: [0.1, 1, 2, 4].map(sing) }
 }
 
 // Drive the real application's frame callback on a synthetic 8 Hz
@@ -289,13 +363,24 @@ function checkSongs(songs) {
   }
 }
 
+async function checkPlayback(page) {
+  const playback = await page.evaluate(independent)
+  console.log('Visual speed', JSON.stringify(playback))
+  for (const error of playback.errors) assert.ok(error < -65, 'visual speed changed the sound by ' + error + ' dB')
+  for (const song of playback.songs) {
+    assert.equal(song.heard, song.expected, 'lost or early vowel at ' + song.speed)
+    assert.ok(song.worst < 1e-5, 'singer out of sync at ' + song.speed)
+  }
+}
+
 await withBrowser(async page => {
   const score = await page.evaluate(measureClock, CROSSING)
+  await checkPlayback(page)
   const stage = await performanceClock(page)
   console.log('Performance', JSON.stringify({ score, stage }))
-  assert.equal(score.opening, 22, 'hold the same 22 voices through the crossing')
+  assert.equal(score.opening, 8, 'hold the same eight voices through the crossing')
   assert.ok(score.step < 0.17 && score.over4400 < -30, 'discontinuity after loading')
-  for (const edit of score.pickups) assert.ok(edit.held, 'restarted D2 across opening at ' + edit.at)
+  for (const edit of score.pickups) assert.ok(edit.held, 'restarted bass across opening at ' + edit.at)
   for (const result of score.returns) {
     assert.ok(result.held, 'restarted D2 during ' + result.mode)
     assert.equal(result.count, 1, 'lost or repeated bass change after ' + result.mode)
@@ -307,7 +392,7 @@ await withBrowser(async page => {
   }
   for (const delta of score.ties) assert.ok(Math.abs(delta) < 0.22, 'a long note released off the beat by ' + delta)
   for (const result of score.ramps) {
-    assert.ok(result.continuous, 'lost A4 returning to real time at ' + result.rate + 'x on ' + result.fps + ' fps')
+    assert.ok(result.continuous, 'lost A3 returning to real time at ' + result.rate + 'x on ' + result.fps + ' fps')
     assert.ok(result.starts < 80, 'restarted the chord while approaching the singer')
   }
   assert.ok(score.longest > 0 && score.longest < 10, 'unbounded pitch curve ' + score.longest)

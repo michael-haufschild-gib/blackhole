@@ -31,7 +31,7 @@ function spectrum(audio, rate) {
   const total = band(0, rate/2), sub = band(0,130), upper = band(1200, rate/2), high = band(4400, rate/2)
   return {
     below130: db(sub / total), over1200: db(upper / total), over4400: db(high / total),
-    upperPad: db(band(540, 960) / total),
+    upperPad: db(band(540, 960) / total), concertA: db(band(418, 463) / total),
   }
 }
 
@@ -80,14 +80,85 @@ function plateaus(samples) {
 
 // The sustained D5 and A5 can dominate the approach well below
 // the treble band. Keep the bright interior out of this measurement.
-export function approachPad(buffer, horizon) {
+export function color(buffer, horizon) {
   const rate = buffer.sampleRate
   const end = Math.round(rate * horizon)
   const start = end - 80 * rate
   const left = buffer.getChannelData(0), right = buffer.getChannelData(1)
   const mid = new Float32Array(end - start)
   for (let i = start; i < end; i++) mid[i-start] = (left[i] + right[i]) / 2
-  return spectrum(mid, rate).upperPad
+  return spectrum(mid, rate)
+}
+
+// A Hann-weighted projection distinguishes F3 from E3. Measure
+// relative to the energy in the same 410 ms, so a moving fader
+// cannot stand in for a change of chord.
+function projection(buffer, at, key, seconds, ear) {
+  const rate = buffer.sampleRate
+  const a = buffer.getChannelData(0), b = buffer.getChannelData(1)
+  const channel = ear === undefined ? undefined : buffer.getChannelData(ear)
+  const size = Math.round(rate * seconds), start = Math.round(rate * at - size / 2)
+  const step = 2 * Math.PI * 440 * 2 ** ((key - 69) / 12) / rate
+  let x = 0, y = 0, power = 0
+  for (let i = 0; i < size; i++) {
+    const value = channel ? channel[start+i] : (a[start+i] + b[start+i]) / 2
+    const weight = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / size)
+    power += weight * value * value
+    x += weight * value * Math.cos(i * step)
+    y += weight * value * Math.sin(i * step)
+  }
+  return { signal: 4 * (x*x + y*y) / (size * size), power: power / size }
+}
+
+function pitch(buffer, at, key) {
+  const { signal, power } = projection(buffer, at, key, 0.41)
+  return db(signal / power)
+}
+
+// Measure the two soft calls on their own fundamentals. A
+// strong second harmonic can falsely suggest a clear answer
+// when only the harsh upper partial is doing the work.
+export function transmission(buffer, beat, calls) {
+  function trip(at, key) {
+    const start = (at + 0.17) * beat + 0.438 * 2 ** ((58 - key) / 12)
+    return [0, 3, 6].map(offset => {
+      const t = start + beat * offset
+      const read = (when, ear) => db(projection(calls, Math.max(0.15, when), key, 0.29, ear).signal)
+      const level = read(t)
+      return {
+        level, rise: +(level - read(t - 0.48)).toFixed(2),
+        octave: +(db(projection(calls, t, key + 12, 0.29).signal) - level).toFixed(2),
+        balance: +(level - db(projection(buffer, t, key, 0.29).power)).toFixed(2),
+        left: +(read(t, 0) - read(t, 1)).toFixed(2),
+      }
+    })
+  }
+  const middle = Array.from({ length: 24 }, (_, i) => pitch(buffer, (i + 2) * 0.5, 54))
+  const edge = 16 * beat
+  const before = pitch(buffer, edge - 1, 54), after = pitch(buffer, edge + 1.3, 53)
+  const retired = pitch(buffer, edge + 1.3, 54)
+  return { outward: trip(0, 58), home: trip(8, 63), middle, before, after, retired }
+}
+
+// The exposed thirds turn minor in three different registers.
+// Between them, check both notes of the pair over the falling
+// scale. A lingering major third would spoil the next chord.
+export function thirds(buffer, horizon, beat) {
+  function measure(at, present, absent) {
+    const tone = key => pitch(buffer, horizon + at * beat, key)
+    return { at, chord: present.map(tone), rest: absent.map(tone) }
+  }
+  const e = [52, 55], f = [53, 57]
+  return [
+    measure(39.25, [62], [61]), measure(45.25, [61], [62]), measure(51.25, [60], [61]),
+    measure(74, e, f), measure(80, f, e),
+    // The high answer above the arch, then C resolving up to D.
+    measure(84.8, [65], [55]), measure(90, [60], [62]), measure(92, [62], [60]),
+    measure(117, [52], [51]), measure(121, [51], [52]),
+    measure(169, [57], [56]), measure(173, [56], [57]),
+    // Both calls clear above the bass again when the galaxy appears.
+    measure(188.62, [58], [55]), measure(192.55, [63], [61]),
+  ]
 }
 
 // Fold twelve bars of mono energy onto a beat. Compare the depth
@@ -120,6 +191,23 @@ export function momentum(buffer, beat, end) {
   const mid = new Float32Array(Math.round(2 * span * rate))
   for (let i = 0; i < mid.length; i++) mid[i] = (left[first+i] + right[first+i]) / 2
   return { before: pulse(mid, rate, 0, beat), final: pulse(mid, rate, span, beat) }
+}
+
+// Compare the last swell with each four-bar phrase. Measure both ears
+// since the wide synth and centered voice collapse differently to mono.
+export function release(buffer, singer) {
+  const left = buffer.getChannelData(0), right = buffer.getChannelData(1)
+  const span = 8 * buffer.sampleRate
+  const start = Math.round(singer * buffer.sampleRate)
+  function phrase(from) {
+    let power = 0
+    for (let i = from; i < from + span; i++) power += left[i] ** 2 + right[i] ** 2
+    return db(power / (2 * span))
+  }
+  const crest = phrase(start - span)
+  const drops = []
+  for (let from = start; from + span <= left.length; from += span) drops.push(crest - phrase(from))
+  return drops
 }
 
 export function measure(buffer) {

@@ -81,12 +81,12 @@ function filter(ctx: BaseAudioContext, type: BiquadFilterType, cutoff: number) {
 // note to the right at 72 bpm. After that, both taps meet in the
 // middle and repeat. Each round trip passes two low-pass filters.
 function echoes(ctx: BaseAudioContext, dry: GainNode, hall: AudioNode) {
-  const send = gain(ctx, 0.48)
+  const send = gain(ctx, 0.18)
   send.channelCount = 1
   send.channelCountMode = 'explicit'
   const left = 1.25
   const right = 5 / 3
-  const feedback = 0.52
+  const feedback = 0.39
   const first = send.connect(filter(ctx, 'lowpass', 1380))
   // Feed both sides from a single point on the loop. Even the
   // two matching sends need separate gains. Sharing one lets the
@@ -116,7 +116,7 @@ function echoes(ctx: BaseAudioContext, dry: GainNode, hall: AudioNode) {
 }
 
 export function stage(ctx: BaseAudioContext, response = convolve(ctx, finish(impulse(ctx)))) {
-  // The longest holds let many detuned partials peak together.
+  // Leave headroom even when closing the old movement during a seek.
   // Reserve 12 dB before the WaveShaper clamps its input at ±1.
   const headroom = 4
   const dry = gain(ctx, 1 / headroom)
@@ -129,13 +129,13 @@ export function stage(ctx: BaseAudioContext, response = convolve(ctx, finish(imp
   const { send: echo, loop } = echoes(ctx, dry, hall)
   const body = filter(ctx, 'highpass', 24)
   const soft = filter(ctx, 'lowpass', 4110)
-  // Restore the input scale in the curve, keeping the same soft
+  // Restore the input scale in the curve, with a gentle soft
   // knee and 1024 interpolation steps per unit of original signal.
   const ceiling = ctx.createWaveShaper()
   const curve = new Float32Array(2 * headroom * 1024 + 1)
   for (let i = 0; i < curve.length; i++) {
     const sample = i / 1024 - headroom
-    curve[i] = 0.865 * Math.tanh(1.586 * sample)
+    curve[i] = 0.52 * Math.tanh(2.64 * sample)
   }
   ceiling.curve = curve
   dry.connect(body).connect(soft).connect(ceiling).connect(master).connect(ctx.destination)
@@ -164,32 +164,44 @@ export function seat(stage: Stage, wet: number, cutoff?: number) {
   return { input, ambience, tone }
 }
 
-// The live path yields while building the room. Offline rendering
+// The live path yields while building audio buffers. Offline rendering
 // can exhaust the identical generator before scheduling the score.
-function finish<T>(work: Generator<void, T>) {
+export function finish<T>(work: Generator<void, T>) {
   let step = work.next()
   while (!step.done) step = work.next()
   return step.value
 }
 
-const yieldTask = () => new Promise<void>(resolve => window.setTimeout(resolve, 0))
-
+// Post the next small batch to ourselves. Nested zero-delay
+// timers add several milliseconds of silence at each handoff.
 export async function prepare<T>(work: Generator<void, T>) {
-  let start = performance.now()
-  let step = work.next()
-  while (!step.done) {
-    if (performance.now() - start >= 1.5) {
-      await yieldTask()
-      start = performance.now()
-    }
-    step = work.next()
+  const { port1, port2 } = new MessageChannel()
+  function resume() {
+    return new Promise<void>(resolve => {
+      port1.onmessage = () => resolve()
+      port2.postMessage(null)
+    })
   }
-  return step.value
+  try {
+    let start = performance.now()
+    let step = work.next()
+    while (!step.done) {
+      if (performance.now() - start >= 1.5) {
+        await resume()
+        start = performance.now()
+      }
+      step = work.next()
+    }
+    return step.value
+  } finally {
+    port1.close()
+    port2.close()
+  }
 }
 
 export async function warmUp(ctx: BaseAudioContext) {
   const response = await prepare(impulse(ctx))
   // Assigning the native impulse is the longest indivisible operation.
-  await yieldTask()
+  await new Promise<void>(resolve => window.setTimeout(resolve, 0))
   return convolve(ctx, response)
 }
