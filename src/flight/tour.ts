@@ -1,4 +1,4 @@
-import { clamp, ease, integratedRamp, ramp, smooth } from './geometry.ts'
+import { clamp, damp, ease, integratedRamp, ramp, smooth, smoothMax } from './geometry.ts'
 import { LIMIT } from './free.ts'
 import { track } from './track.ts'
 
@@ -24,8 +24,24 @@ export class Director {
   elapsed = 0
   position = -TOUR_LEAD_IN
   private start = Infinity
+  private screenTime = 0
 
-  get opening() { return this.elapsed < 2.5 }
+  private tilt = 0
+  private steering = 0
+
+  // Level a steep bank independently of the pilot's input. An exponential
+  // return alone can roll the hull faster than its wheel is spinning.
+  bank(dt: number, mountStep: number, turn: number, guided?: number) {
+    const change = ((guided ?? 0) - this.tilt) * damp(4, mountStep)
+    const limit = 0.24 * dt
+    this.tilt += guided === undefined ? change / Math.hypot(1, change / limit) : change
+    this.steering = ease(this.steering, turn, damp(4, dt))
+    return this.tilt + this.steering
+  }
+
+  // Rehearsal and frame-rate sampling run on the display clock.
+  // Even at 4×, allow two half-second windows plus shader warmup.
+  get opening() { return this.elapsed < 2.5 || this.screenTime < 1.5 }
 
   // Both routes share a pickup bar. Skip the optional eighteen
   // bars only when the opening ends without an admitted star.
@@ -49,14 +65,21 @@ export class Director {
   survey(aperture: number, r: number, aspect: number, wide: boolean) {
     const extent = Math.max(3.74 + 0.247*r, aspect*(2.34 + 0.137*r)) * (wide ? 1.12 : 1)
     const delta = extent - r*aspect*aperture
-    const pad = Math.max(0, delta) + 0.4 * Math.max(0, 1 - Math.abs(delta)/1.6) ** 2
+    const pad = smoothMax(0, delta, 1.6)
     const reveal = 0.021 * ramp(47.2, 43.5, r) * ramp(28, 41, r)
     return aperture * (1 + reveal) + this.framing * ramp(44, 26, r) * pad / (r*aspect)
   }
 
-  advance(dt: number, age: number) {
+  // Leave room for the top of the turn to cross the narrow axis.
+  // The wide lens already sees part of that arc on the low pass.
+  skimLens(aspect: number, wide: boolean) {
+    return 1 + (wide ? 0.16 : 0.27) * ramp(1.29, 0.68, aspect) * ramp(23, 44, this.position)
+  }
+
+  advance(dt: number, age: number, rate = 1) {
     // The first update can still carry the previous flight's star.
     if (this.elapsed > 0 && this.opening && Number.isFinite(age)) this.start = Math.min(this.start, this.elapsed)
+    this.screenTime += dt / rate
     this.elapsed += dt
     const spent = watch(this.elapsed - this.start)
     // Snap the endpoint within a nanosecond. Thousands of 1/30 s
@@ -86,26 +109,37 @@ const approach = track(
 )
 const elevation = track(
   [-TOUR_LEAD_IN, 0.147], [-14, 0.189], [-8, 0.207], [-5, 0.19], [0, 0.115], [5, 0.042],
-  [SKIM_END, 0.043], [73, 0.137], [98, 0.173], [TOUR_DURATION, 0.231],
+  [SKIM_END, 0.043], [73, 0.268], [87, 0.492], [TOUR_DURATION, 0.185],
 )
 const height = track(
-  [-1, 1.43], [3.2, 0.48], [7, 0.262], [15, 0.192], [26, 0.46], [36, 0.152],
-  [46, 0.169], [SKIM_END, 0.26], [72, 0.55],
+  [-1, 1.43], [3.2, 0.48], [7, 0.27], [14, 0.18], [21, 0.409], [26, 0.596],
+  [37.5, 0.148], [43, 0.164], [SKIM_END, 0.26], [72, 0.55],
 )
+// Look along the disk through the low bank. Pan a little farther into
+// the flow to keep the rotating shadow's outer edge in portrait.
 const pan = track(
-  [4, 0], [15, -0.042], [27, -0.063], [42, -0.062], [54, -0.055], [69, 0],
+  [4, 0], [15, -0.042], [27, -0.063], [INNER_RIM, -0.09], [SKIM_END, -0.07], [69, 0],
 )
 const lift = track(
-  [4, -0.043], [16, -0.017], [26, -0.026], [42, -0.146], [56, -0.161], [69, 0],
+  [4, -0.043], [16, -0.008], [26, -0.043], [INNER_RIM, -0.057], [56, -0.07], [69, 0],
 )
-const bank = track(
-  [-5.5, 0], [1, -0.136], [8, -0.12], [17, -0.18], [29, -0.28], [42, -0.391], [55, -0.187],
-  [70, -0.148], [91, -0.425], [103, -0.31], [TOUR_DURATION, 0],
+const skimBank = track(
+  [-5.5, 0], [1, -0.136], [9, -0.121], [17, -0.27], [25, -0.295], [33, -0.348], [42, -0.391], [55, -0.187],
+  [70, -0.148], [TOUR_DURATION, 0],
 )
-const dip = track([67, 0], [88, 0.082], [108, 0.182], [113, 0.24], [TOUR_DURATION, 0])
+// Leave the low pass on its original tangent. Carry the horizon up
+// through one bank and level the view as we turn into the shadow.
+const highBank = track(
+  [SKIM_END, 0], [67, 0.09], [88, 1], [103, 0.45], [TOUR_DURATION, 0],
+)
+const dip = track(
+  [61, 0], [78, -0.041], [90, -0.127], [98, -0.17], [108, -0.119], [TOUR_DURATION, 0],
+)
 const speed = track(
   [0, 0.28], [8, 0.39], [19, 0.51], [42, 0.69], [SKIM_END, 0.68], [78, 0.64],
 )
+
+const climb = (t: number) => ramp(56, 77, t)
 
 export function tourPath(t: number, encounter = 0) {
   const progress = approach(encounter)
@@ -113,7 +147,7 @@ export function tourPath(t: number, encounter = 0) {
   // Let the shearing surface crest the bright inner disk on its first
   // approach, then climb above the crest to see the gas land.
   const sightline = -0.024 * progress * (1 - ramp(22, 58, encounter)) * (1 - ramp(-14, -4, t))
-  const follow = ramp(-1.7, 4.8, t) - ramp(56, 77, t)
+  const follow = ramp(-1.7, 4.8, t) - climb(t)
   const skim = clamp((t + 5) / (SKIM_START + 5), 0, 1)
   const arc = clamp((t - SKIM_END) / 29, 0, 1)
   const plunge = ramp(SKIM_END, 113, t)
@@ -131,7 +165,7 @@ export function tourPath(t: number, encounter = 0) {
     sweep: 0.185 * ramp(19, 46, r),
     offset: pan(t),
     aim: lift(t),
-    bank: bank(t),
+    bank: ease(skimBank(t), -1.487, highBank(t)),
     finished: t >= TOUR_DURATION,
   }
 }
@@ -141,22 +175,27 @@ export function tourPath(t: number, encounter = 0) {
 // the contour for the full range of spins, including the polar view.
 export const SHADOW_BEARING = -0.29
 const bearing = track(
-  [SKIM_END, -0.62], [75, -0.396], [94, -0.42], [110, -0.36], [TOUR_DURATION, SHADOW_BEARING],
+  [SKIM_END, -0.614], [70, -0.499], [79, -0.472], [85, -0.477], [93, -0.477],
+  [100, -0.482], [109, -0.47], [TOUR_DURATION, SHADOW_BEARING],
 )
 const aperture = track(
-  [66, 0.818], [76, 0.837], [91, 0.92], [104, 1.005],
-  [109, 0.995], [113, 0.872], [116, 0.699], [TOUR_DURATION, 0.617],
+  [66, 0.827], [77, 0.827], [89, 0.879], [100, 0.934], [108, 0.943],
+  [113, 0.872], [116, 0.699], [TOUR_DURATION, 0.617],
 )
 
 // Work in diagonal field of view. A contained horizontal frame isn't
 // sufficient in portrait, where light can escape at the very top.
 export function spiralLens(t: number, aspect: number, wide: boolean) {
-  const width = wide ? 1.142 - 0.102 * ramp(90, TOUR_DURATION, t) : 1
+  const width = wide ? 1.19 - 0.1 * ramp(67, 84, t) - 0.05 * ramp(84, TOUR_DURATION, t) : 1
   // An ultrawide diagonal runs close to the equator. Keep both
   // edges inside the dimmest part of the rotating shadow on entry.
   const diagonal = Math.hypot(1, aspect)
   const span = Math.max(diagonal, 1.13 * aspect)
-  return aperture(t) * width / ease(diagonal, span, ramp(91, 114, t))
+  // The upright frame gains the most diagonal field near a 2:3
+  // aspect. Ease it open more slowly as the rim swings overhead.
+  const portrait = ramp(0.27, 0, Math.abs(aspect - 0.65))
+  const taper = 1 - 0.105 * portrait * climb(t) * ramp(TOUR_DURATION, 84, t)
+  return aperture(t) * taper * width / ease(diagonal, span, ramp(91, 114, t))
 }
 
 // Travel in log distance so the rotating pods move through the shot
@@ -167,16 +206,17 @@ function dolly(...keys: [number, number][]) {
 }
 
 const range = dolly(
-  [-TOUR_LEAD_IN, 286], [-16, 232], [-10, 100], [-5, 35], [0, 16.0], [5.5, 40], [11, 151],
-  [16, 238], [27, 190], [42, 156], [58, 106], [79, 55], [92, 38], [104, 21], [111, 28], [115, 49], [TOUR_DURATION, 79],
+  [-TOUR_LEAD_IN, 286], [-16, 232], [-10, 100], [-5, 35], [0, 16], [5.5, 33], [11, 58],
+  [16, 72], [26, 62], [34, 54], [48, 66], [58, 69], [76, 49], [88, 24], [98, 9.7],
+  [101, 9.1], [107, 16.7], [113, 36], [TOUR_DURATION, 79],
 )
 const across = track(
-  [-TOUR_LEAD_IN, -0.58], [-12, -0.53], [0, -0.46], [7, -0.265], [15, -0.14],
-  [26, -0.09], [42, -0.12], [54, -0.07], [79, 0.13], [100, 0.03], [TOUR_DURATION, 0],
+  [-TOUR_LEAD_IN, -0.58], [-12, -0.53], [0, -0.46], [7, -0.265], [15, -0.129],
+  [27, -0.056], [37, -0.097], [54, -0.09], [79, 0.13], [100, 0.03], [TOUR_DURATION, 0],
 )
 const vertical = track(
-  [-TOUR_LEAD_IN, -0.49], [-13, -0.36], [0, 0.17], [9, -0.19], [15, -0.31],
-  [42, -0.36], [58, -0.265], [89, -0.389], [TOUR_DURATION, 0],
+  [-TOUR_LEAD_IN, -0.49], [-13, -0.36], [0, 0.17], [9, -0.17], [15, -0.29],
+  [25, -0.37], [37, -0.263], [47, -0.39], [58, -0.303], [89, -0.389], [TOUR_DURATION, 0],
 )
 const heading = track(
   [-TOUR_LEAD_IN, -0.07], [-14, -0.17], [0, -0.91], [11, 0.17], [25, 0.09],
@@ -184,5 +224,13 @@ const heading = track(
 )
 
 export function tourFraming(t: number) {
-  return { x: across(t), y: vertical(t), distance: range(t), yaw: heading(t) }
+  // Close on the stern during the bank. Offset the ship to leave
+  // the arc visible, then let it run ahead into the dark.
+  const turn = highBank(t)
+  return {
+    x: across(t) + 0.2 * turn,
+    y: vertical(t) + 0.13 * turn,
+    distance: range(t) * Math.exp(-0.78 * turn),
+    yaw: heading(t) + 0.4 * turn,
+  }
 }

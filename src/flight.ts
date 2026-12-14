@@ -19,6 +19,12 @@ export type Controls = {
   pitch: number
 }
 
+// Shift also types '?' and navigates backwards with Tab.
+// It modifies thrust but cannot take over a guided flight alone.
+export function isSteering(c: Controls) {
+  return !!(c.thrust || c.turn || c.rise || c.yaw || c.pitch)
+}
+
 const { sin, cos, hypot } = Math
 export const DEFAULT_DOPPLER = 1
 const OUTER_ORBIT = 72
@@ -40,9 +46,7 @@ export class Flight {
   private incline = START_INCLINE
   mode: Mode = 'start'
   private view: Camera = 'Chase'
-  get camera() {
-    return this.view
-  }
+  get camera() { return this.view }
   set camera(value: Camera) {
     if (this.descent) return
     this.view = value
@@ -79,26 +83,22 @@ export class Flight {
   private orbitRate = 1
   private handoff = 0
 
-  get touring() {
-    return this.mode === 'tour'
+  get touring() { return this.mode === 'tour' }
+
+  get inwardSpeed() {
+    return this.mode === 'free' ? Math.max(0, -dot(this.velocity, this.position) / (this.radius * C)) : 0
   }
 
-  get tourPosition() {
-    return this.touring && !this.descent ? this.director.position : undefined
-  }
+  get tourPosition() { return this.touring && !this.descent ? this.director.position : undefined }
 
-  get tourScore() {
-    return this.touring && !this.descent ? this.director.score : undefined
-  }
+  get tourScore() { return this.touring && !this.descent ? this.director.score : undefined }
 
-  get opening() {
-    return this.touring && this.director.opening
-  }
+  get opening() { return this.touring && this.director.opening }
 
   get approaching() {
     if (this.radius >= 12) return false
     if (this.touring) return this.boost > 0.22
-    return this.mode === 'free' && dot(this.position, this.velocity) < 0
+    return this.inwardSpeed > 0
   }
 
   get lookYaw() {
@@ -110,7 +110,8 @@ export class Flight {
   }
 
   get position(): Vec {
-    return scaled(basis(this.theta, this.elevation, 0).front, -this.radius)
+    const c = cos(this.elevation)
+    return [sin(this.theta) * c * this.radius, sin(this.elevation) * this.radius, cos(this.theta) * c * this.radius]
   }
 
   get surge() { return surgeAt(this.time) }
@@ -285,9 +286,7 @@ export class Flight {
     this.elevation = ease(this.elevation, this.orbitE, damp(altitude, dt))
   }
 
-  private get angularSpeed() {
-    return (C * this.speed * Math.sqrt(1 - 1 / this.radius)) / this.radius
-  }
+  private get angularSpeed() { return (C * this.speed * Math.sqrt(1 - 1 / this.radius)) / this.radius }
 
   private guided(dt: number, orbitStep: number, path?: Route) {
     this.navigate(dt, path)
@@ -339,13 +338,13 @@ export class Flight {
     this.surf = ease(this.surf, 0, damp(2.5, overview ? dt : travel))
   }
 
-  private direct(dt: number, steering: boolean, age: number) {
+  private direct(dt: number, steering: boolean, age: number, rate: number) {
     if (!this.touring) return
     if (steering) {
       this.select('free')
       return
     }
-    return this.director.advance(dt, age)
+    return this.director.advance(dt, age, rate)
   }
 
   private fall(dive: Descent, dt: number, c: Controls) {
@@ -360,20 +359,19 @@ export class Flight {
       const angle = this.angularSpeed * step * this.orbitRate
       this.theta += angle
       this.yaw += angle
+      this.chase.align(step, this.position, basis(this.yaw, this.pitch, this.roll))
     }
   }
 
-  update(dt: number, c: Controls, age = Infinity) {
+  update(dt: number, c: Controls, age = Infinity, rate = 1) {
     if (!dt) return
     if (this.descent) return this.fall(this.descent, dt, c)
-    // Shift also types '?' and navigates backwards with Tab.
-    // It modifies thrust but cannot take over a guided flight alone.
-    const steering = !!(c.thrust || c.turn || c.rise || c.yaw || c.pitch)
+    const steering = isSteering(c)
     if (steering) this.inbound = false
     if (this.inbound) c = { ...c, thrust: 1, boost: true }
-    const path = this.direct(dt, steering, age)
+    const path = this.direct(dt, steering, age, rate)
     // Time compression of both the gas and the ship's orbit eases
-    // down on low passes. Steering, camera and score retain their clock.
+    // down on low passes. Steering and camera retain their own clock.
     this.orbitRate = path?.rate ?? ease(this.orbitRate, 1 - 0.76 * this.surf, damp(2, dt))
     const orbitStep = dt * this.orbitRate
     this.time += orbitStep
@@ -385,7 +383,8 @@ export class Flight {
     else this.guided(dt, orbitStep, path)
     this.throttle = ease(this.throttle, Math.min(1, this.speed * 1.4), damp(4, dt))
     const bank = this.mode === 'free' ? c.turn * 0.12 : 0
-    this.roll = ease(this.roll, path?.bank ?? bank, damp(4, mountStep))
+    this.roll = this.director.bank(dt, mountStep, bank, path?.bank)
+    if (path) this.chase.align(dt, this.position, basis(this.yaw, this.pitch, this.roll))
   }
 
   private viewAngle(aspect: number, wide: boolean, manual: number, lens: number, tracking: number) {
@@ -419,9 +418,10 @@ export class Flight {
     const survey = this.touring ? this.director.survey(overview, this.radius, aspect, wide) : overview
     const guided = ease(wide ? wideLens : lens, survey, this.touring ? this.director.framing : this.overview)
     const squeeze = wide ? 1 : 1 - 0.079 * this.surf
+    const guide = this.touring ? this.director.skimLens(aspect, wide) : 1
     const pilot = this.pilotLens?.project(angularRadius, aspect, wide)
     const unmounted = pilot ?? (wide ? wideLens : manual * squeeze)
-    return this.viewAngle(aspect, wide, unmounted, guided * squeeze, smooth(this.trackingPhase))
+    return this.viewAngle(aspect, wide, unmounted, guided * squeeze * guide, smooth(this.trackingPhase))
   }
 
   private cameraView(aspect: number) {

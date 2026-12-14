@@ -1,3 +1,4 @@
+import { FLIGHT_STEP, MAX_RATE } from '../flight/descent.ts'
 import { basis, clamp, scaled, smooth } from '../flight/geometry.ts'
 import { contactStrength, duration, Inspiral, sections, uniformFloats } from './inspiral.ts'
 
@@ -191,7 +192,7 @@ export class Tides {
     if (!this.enabled) return
     const now = f[23]
     if (now < this.previous) this.reset()
-    const dt = Math.min(0.13, Math.max(0, now - this.previous))
+    const dt = Math.min(FLIGHT_STEP * MAX_RATE, Math.max(0, now - this.previous))
     this.previous = now
     // A quality change can veto the next visit, never this one.
     if (quality !== 'Performance' && this.eligible(f, route)) {

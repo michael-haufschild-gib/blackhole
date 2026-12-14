@@ -36,6 +36,27 @@ test('only a full-speed rehearsal admits a star, without advancing its clock', (
   }
 })
 
+test('4× Tour leaves real time for the breakup trial and advances all of the wake', () => {
+  const f = new Flight(), tides = new Tides(false)
+  f.tour()
+  const draw = () => tides.event(f.frame(1.6, 900, look).frame, 'Auto', f, false, 4)
+  for (let i = 1; i <= 70; i++) {
+    f.update(4 / 60, idle, tides.age, 4)
+    if (i === 30) {
+      tides.observe(60, true, f.opening)
+      tides.prepare()
+    }
+    if (i === 70) tides.observe(60, true, f.opening)
+    draw()
+    if (i < 70) assert.equal(tides.age, Infinity)
+  }
+  assert.ok(Number.isFinite(tides.age), 'fast Tour bypassed a healthy star')
+  for (const dt of [4 / 30, 4 * 0.065]) {
+    f.update(dt, idle, tides.age, 4)
+    assert.ok(Math.abs(draw()![7] - dt) < 1e-5, 'lost momentum during a slow frame')
+  }
+})
+
 function checkInterruption(change: string) {
   const f = new Flight(), tides = new Tides(false)
   f.tour()

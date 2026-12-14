@@ -342,15 +342,18 @@ test('chase ship stays small and readable in orbit and close to the disk', () =>
       assert.ok(ship)
       const size = hullExtent(vertices, ship, aspect)
       assert.ok(Math.abs(size / frame[34] - 1) < 0.12, 'projected hull and drive glare scales disagree')
-      return size
+      return size / Math.min(1, aspect)
     }
     f.tour()
     fly(f, TOUR_LEAD_IN + SKIM_START - 4)
     const orbit = projected()
     fly(f, 5)
     const surf = projected()
-    assert.ok(orbit > 0.013 && orbit < 0.038, `orbit hull fills ${orbit} frame heights`)
-    assert.ok(surf > 0.011 && surf < 0.021 && surf < orbit, `surf hull fills ${surf} frame heights`)
+    // Bound the real hull as a fraction of the short side. Portrait
+    // frames the same sweep more tightly to preserve the arc.
+    const [low, high] = aspect < 1 ? [0.1, 0.14] : [0.05, 0.08]
+    assert.ok(orbit > low && orbit < high, `orbit hull spans ${orbit}`)
+    assert.ok(surf > low && surf < orbit * 0.9, `surf hull spans ${surf}`)
   }
 })
 
@@ -384,4 +387,22 @@ test('disk lighting follows world up across banks, spins and both sides of the d
     assert.ok(ship)
     assertDiskLighting(frame, ship)
   }
+})
+
+test('only genuine inward travel counts toward the crossing swell', () => {
+  const f = new Flight()
+  fly(f, 2)
+  assert.equal(f.inwardSpeed, 0)
+  f.select('free')
+  fly(f, 1.7, { thrust: 1, boost: true })
+  assert.ok(f.inwardSpeed > 0.9 && f.inwardSpeed <= 1)
+  f.drag(Math.PI, 0)
+  fly(f, 0.6, { thrust: 1 })
+  assert.ok(f.inwardSpeed > 0.5, 'looking away reversed the swell')
+  fly(f, 1, { thrust: -1 })
+  assert.equal(f.inwardSpeed, 0, 'backing out should release tension')
+  fly(f, 0.6, { thrust: 1 })
+  assert.ok(f.inwardSpeed > 0)
+  f.select('start')
+  assert.equal(f.inwardSpeed, 0, 'stale thrust after switching to Start')
 })

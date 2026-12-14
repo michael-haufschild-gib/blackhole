@@ -199,7 +199,10 @@ test('tour comes off the debris, surfs over the plasma, then spirals inward', ()
   }
   const launch = at(0)
   const near = at(SKIM_START - 1)
-  assert.ok(near.size < launch.size / 7 && near.radius < launch.radius, 'lost the descent to the gas')
+  assert.ok(near.radius < launch.radius && near.height < launch.height / 5, 'lost the descent to the gas')
+  // Retreat enough to read the gas without turning the wheel into a point.
+  const pullback = launch.size / near.size
+  assert.ok(pullback > 3 && pullback < 4, `unexpected opening pullback of ${pullback}`)
   const skim = at(SKIM_START + 2)
   assert.equal(skim.mode, 'tour')
   assert.ok(skim.radius < 8.6 && skim.height > 0 && skim.height < 0.3, 'missed the plasma skim')

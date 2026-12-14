@@ -1,6 +1,6 @@
 import type { Flight } from '../flight.ts'
-import { arc, basis, clamp, damp, dot, ease, ORBIT_R, scaled, smooth, type Vec } from './geometry.ts'
-import { tourFraming } from './tour.ts'
+import { arc, basis, clamp, damp, dot, ease, ORBIT_R, ramp, scaled, smooth, smoothMax, type Vec } from './geometry.ts'
+import { SKIM_START, tourFraming } from './tour.ts'
 
 const { sin, cos } = Math
 export const shipFloats = 40
@@ -25,6 +25,10 @@ export class Chase {
   private tilt = 0
   private shot = tourFraming(0)
   private tracking = 0
+  private previous?: Vec
+  private alignment = 0
+  private courseYaw = 0
+  private coursePitch = 0
   private yaw = 0
   private pitch = 0
   private leveling = 0
@@ -48,6 +52,9 @@ export class Chase {
     if (tourTime !== undefined) {
       this.shot = tourFraming(tourTime)
       this.tracking = 1
+      // Finish the close reveal before turning into the orbit. Leave
+      // enough of the stern facing the lens to see all four drives.
+      this.alignment = 0.65 * ramp(3, SKIM_START, tourTime)
     } else this.tracking = Math.max(0, this.tracking - dt / 5)
     this.leveling = Math.max(0, this.leveling - dt / 3)
     // Keep the ring on the pilot's clock. The orbit slows near the disk,
@@ -59,6 +66,20 @@ export class Chase {
     const decay = Math.exp(-4.8 * dt)
     this.pan *= decay
     this.tilt *= decay
+  }
+
+  // Sample the flight path on simulation steps, including in Pilot.
+  // The camera looks across the orbit at the rim, so its forward axis
+  // alone can miss the direction of travel by more than a radian.
+  align(dt: number, position: Vec, view: ReturnType<typeof basis>) {
+    const last = this.previous
+    this.previous = position
+    if (!last || !this.alignment) return
+    const motion: Vec = [position[0] - last[0], position[1] - last[1], position[2] - last[2]]
+    const x = dot(motion, view.right), y = dot(motion, view.up), z = dot(motion, view.front)
+    const turn = damp(6, dt)
+    this.courseYaw = ease(this.courseYaw, Math.atan2(-x, z), turn)
+    this.coursePitch = ease(this.coursePitch, Math.atan2(-y, Math.hypot(x, z)), turn)
   }
 
   private shipPosition(f: Flight, wide: boolean, aspect: number, orbit: number) {
@@ -87,14 +108,14 @@ export class Chase {
     const bank = f.roll * 0.64
     const hold = smooth(this.leveling)
     const spin = this.wheelAngle + 0.24 + bank
+    const tracking = smooth(this.tracking)
+    const align = tracking * this.alignment
+    const yaw = 0.29 + tracking * this.shot.yaw + bank + 0.13 * cos(f.time * 0.33) + 0.12 * f.surf * sin(1.7 * f.time)
+    const pitch = 0.34 + 0.06 * sin(f.time * 0.54) + 0.1 * f.surf * sin(1.26 * f.time)
+    // Keep steering at full strength as the last guided attitude eases out.
     return basis(
-      0.29 +
-        smooth(this.tracking) * this.shot.yaw - f.lookYaw - hold * this.yaw +
-        0.64 * this.x +
-        0.13 * cos(f.time * 0.33) +
-        bank +
-        0.12 * f.surf * sin(1.7 * f.time),
-      0.34 - f.lookPitch - hold * this.pitch + 0.53 * this.y + 0.06 * sin(f.time * 0.54) + 0.1 * f.surf * sin(1.26 * f.time),
+      ease(yaw, this.courseYaw, align) - f.lookYaw - hold * this.yaw + 0.64 * this.x,
+      ease(pitch, this.coursePitch, align) - f.lookPitch - hold * this.pitch + 0.53 * this.y,
       spin,
     )
   }
@@ -112,7 +133,11 @@ export class Chase {
     const pull = Math.pow(this.shot.distance / chase, smooth(this.tracking))
     // The craft keeps falling away as the sky disappears behind us.
     const separation = 1 + 0.74 * (f.descent?.elapsed ?? 0) ** 2
-    const distance = (chase * pull * separation) / Math.pow(Math.max(1, 0.71 / aspect), 0.48)
+    const shot = (chase * pull * separation) / Math.pow(Math.max(1, 0.71 / aspect), 0.48)
+    // Even on split screens keep the wheel inside the short axis.
+    // Round off the approach so the dolly never hits a hard stop.
+    const nearest = Math.hypot(1, 1.6 / (frame[11] * Math.min(1, aspect)))
+    const distance = smoothMax(shot, nearest, 0.3 * nearest)
     const size = 1 / (distance * frame[11])
     frame[32] = 1
     frame[34] = size
