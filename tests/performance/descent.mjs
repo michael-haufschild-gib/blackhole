@@ -106,7 +106,7 @@ async function paused(page, release) {
   await dark(page)
   await page.locator('#hud-notice').filter({ hasText: /loading.*passage/i }).waitFor({ timeout: 3000 })
   await page.locator('#pause').click()
-  await page.locator('#turn').click()
+  await page.keyboard.press('b')
   const before = await count(page)
   const { width, height } = page.viewportSize()
   await page.setViewportSize({ width: height, height: width })
@@ -117,8 +117,10 @@ async function paused(page, release) {
   assert.equal(still.elapsed, CROSSING, 'the clock advanced under pause')
   assert.ok(Math.abs(still.aspect - height / width) < 0.01, 'lost the pending rotation')
   await page.locator('#pause').click()
-  await page.waitForFunction(() => window.passage.front > 0.98)
-  assert.equal((await count(page)).exterior, before.exterior)
+  await page.waitForFunction(t => window.passage.elapsed > t, CROSSING + 1)
+  const resumed = await count(page)
+  assert.ok(resumed.front < -0.99, 'queued a turn during the paused crossing')
+  assert.equal(resumed.exterior, before.exterior)
 }
 
 async function hide(page, hidden) {

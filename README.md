@@ -6,7 +6,7 @@ Run `npm ci` and `npm run dev`. Open the URL printed by Vite. Choose **Start** o
 
 ## Flight
 
-The flight opens in **Tour**. The camera starts wide, moves above the disk to watch the star break up, then follows its wake. You skim the gas beneath rising arcs of plasma, bank past the hot inner rim and spiral into the horizon. Steer to take over in **Free Flight**.
+The flight opens in **Tour**. The camera starts wide, moves above the disk to watch the star break up, then follows its wake. You skim the gas beneath rising arcs of plasma, bank past the hot inner rim and spiral into the horizon. Before crossing the horizon, steer to take over in **Free Flight**.
 
 - **1** eases back to **Start**, a centered view from 48 Schwarzschild radii just above the disk. Zoom during the pullback to take over at the current distance. Drag to orbit and scroll or pinch to zoom.
 - **2** selects **Free Flight**. **W/S** fly forward and backward. **A/D** turn left and right. **Q/E** change altitude. **Shift** boosts. Drag or use arrow keys to look around independently. Select **Free Flight** again to face forward. On touch, push the stick up or down to fly and left or right to turn. Scroll or pinch to change thrust.
@@ -51,11 +51,11 @@ See [A signal from home](docs/score.md) for voicing, sound design and listening 
 <details>
 <summary>One-way flight</summary>
 
-Select **Free Flight**, aim into the shadow and hold **W** or push the stick forward. Boost is optional. Release or reverse to abort before you cross. Append `?view=dive` for an automatic approach. After crossing, use **B** to look back or drag to turn. The camera turns forward two seconds before the first note. **R** starts a new flight.
+Select **Free Flight**, aim into the shadow and hold **W** or push the stick forward. Boost is optional. Release or reverse to abort before you cross. Append `?view=dive` for an automatic approach. Once inside, the camera follows the tour automatically through the final song. **R** starts a new flight.
 
-On Tour, the camera turns into the shadow until the ring leaves the frame. In Free Flight that turn starts only after you commit to the dive. At 1× the ship recedes and its lights redden over three seconds. In **Pilot**, the last reflection of the disk fades from the windscreen over the same interval. Then the screen stays black for three seconds. A point of light grows into two currents of gas. The controls return as the light fills the screen. Tap, press **Escape** or use **Tab** to bring them back sooner. The sky behind you shrinks as you race through ribbons of light and successive banks of rotating walls. Skim under the arches above a mirrored sea and cross a spiral galaxy.
+On Tour, the camera turns into the shadow until the ring leaves the frame. In Free Flight that turn starts only after you commit to the dive. At 1× the ship recedes and its lights redden over three seconds. In **Pilot**, the last reflection of the disk fades from the windscreen over the same interval. Then the screen stays black for three seconds. A point of light grows into two currents of gas. Playback controls return as the light fills the screen. Tap, press **Escape** or use **Tab** to bring them back sooner. Race through ribbons of light and successive banks of rotating walls. Skim under the arches above a mirrored sea and cross a spiral galaxy.
 
-Watch the blue and amber stars trace five tightening orbits. Each lap is faster than the last. When they collide, the blast expands into a shell and sweeps past you. Look back to see it recede, or follow the light around the remnant and through a single opening of crystal petals. At the center waits Mr Knuffi, the singularity. His first note lands as the harmony turns to D major. His halo contracts when he holds a paw to his chest and widens as he reaches for the high notes. Watch the lake when he lands. His movement and synthesized singing share one clock. The approach eases to 1× for his song. Drag or use arrow keys to look around him. No video or recorded audio is loaded.
+Watch the blue and amber stars trace five tightening orbits. Each lap is faster than the last. When they collide, the blast expands into a shell and sweeps past you. Follow the light around the remnant and through a single opening of crystal petals. At the center waits Mr Knuffi, the singularity. His first note lands as the harmony turns to D major. His halo contracts when he holds a paw to his chest and widens as he reaches for the high notes. Watch the lake when he lands. His movement and synthesized singing share one clock. The approach eases to 1× for his song. No video or recorded audio is loaded.
 
 </details>
 

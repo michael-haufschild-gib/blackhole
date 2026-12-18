@@ -4,17 +4,16 @@ import { ARRIVAL, CROSSING, Descent, FIRST_LIGHT, FLIGHT_STEP, REFOCUS } from '.
 import { entrance, expression, refrain } from '../../src/music/voice.ts'
 
 const look = [0.35, 1.7]
-const still = { thrust: 0, turn: 0, rise: 0, yaw: 0, pitch: 0, boost: false }
 const inward = () => new Descent([0, 0.257, 0.966])
 test('cold driver stalls count toward darkness without skipping first light', () => {
   const dive = inward()
-  dive.update(3, still)
+  dive.update(3)
   let wall = 3
   function tick(seconds: number, ready: boolean) {
     wall += seconds
     const dt = dive.step(seconds, 1, ready)
     assert.ok(dt >= 0 && dt <= FLIGHT_STEP)
-    dive.update(dt, still)
+    dive.update(dt)
   }
   tick(0.533, false)
   for (let i = 0; i < 12; i++) tick(1 / 120, false)
@@ -34,7 +33,7 @@ test('a 4× frame cannot run past a pending crossing and then reverse', () => {
   for (let tick = 0; tick < 3; tick++) {
     const step = dive.step(FLIGHT_STEP, 4, false)
     assert.ok(step >= 0)
-    dive.update(step, still)
+    dive.update(step)
     assert.ok(dive.elapsed <= CROSSING, 'crossed while waiting for the interior')
   }
   assert.equal(dive.elapsed, CROSSING)
@@ -58,7 +57,7 @@ function project(f: Float32Array, x: number, y: number, z: number) {
   return [along(4)/(depth*f[7]*f[11]), along(8)/(depth*f[11]), depth]
 }
 
-test('the passage stays steerable until the final bar, without replaying the approach', () => {
+test('the passage keeps playback speed adjustable until the final bar', () => {
   const d = inward()
   // Eighty-four bars at the flight tempo of 72 bpm lead into the song.
   assert.equal(entrance, 84 * 4 * 60 / 72)
@@ -67,7 +66,7 @@ test('the passage stays steerable until the final bar, without replaying the app
     const { frame } = d.frame(1.6, 900, look)
     assert.equal(frame[18], t - entrance)
     if (t < entrance - 8) assert.equal(frame[19], 0, 'premature actor at ' + t)
-    assert.ok(d.steerable && !d.arrived)
+    assert.ok(!d.speedLocked && !d.arrived)
     if (t < REFOCUS - 3) assert.equal(d.rate(0.5), 0.5)
   }
 })
@@ -104,39 +103,34 @@ test('the camera spends whole phrases in each space and never reverses into one'
   assert.equal(position(entrance), 80)
 })
 
-test('the singer occupies one place in the world as we turn and approach', () => {
-  const front = inward(), back = inward()
-  back.turn()
+test('the camera moves steadily toward the singer during the approach', () => {
+  const front = inward()
   const approach = 6
-  for (let i = 0; i < ARRIVAL - approach; i++) for (const d of [front, back]) d.update(1, still)
-  const a = front.frame(1.6, 800, look).frame
-  const b = back.frame(1.6, 800, look).frame
-  assert.deepEqual(a.slice(20, 23), b.slice(20, 23))
-  assert.ok(project(a, 0, 1.46, 0)[2] > 10)
-  assert.ok(project(b, 0, 1.46, 0)[2] < 0)
-  let distance = Infinity
+  front.elapsed = ARRIVAL - approach
+  const depth = () => project(front.frame(1.6, 800, look).frame, 0, 1.46, 0)[2]
+  let distance = depth()
+  assert.ok(distance > 10)
   for (let i = 0; i < approach * 60; i++) {
-    front.update(1 / 60, still)
-    const f = front.frame(1.6, 800, look).frame
-    const now = project(f, 0, 1.46, 0)[2]
+    front.update(1 / 60)
+    const now = depth()
     assert.ok(now < distance && now > 6)
     distance = now
   }
 })
 
-test('the camera refocuses one bar before the voice and lands one bar after it', () => {
+test('playback locks to 1× one bar before the voice and the camera lands one bar after it', () => {
   const d = inward()
   const cue = () => d.frame(1.6, 900, look).frame[18]
-  d.update(REFOCUS - 0.25, still)
-  assert.ok(d.steerable)
-  d.update(0.25, still)
-  assert.ok(!d.steerable)
+  d.update(REFOCUS - 0.25)
+  assert.ok(!d.speedLocked)
+  d.update(0.25)
+  assert.ok(d.speedLocked)
   assert.equal(cue(), -2)
-  d.update(entrance - REFOCUS, still)
+  d.update(entrance - REFOCUS)
   assert.equal(cue(), 0)
-  d.update(1.75, still)
+  d.update(1.75)
   assert.ok(!d.arrived)
-  d.update(0.25, still)
+  d.update(0.25)
   assert.ok(d.arrived)
   assert.equal(d.elapsed, ARRIVAL)
   assert.equal(cue(), 2)
@@ -144,7 +138,7 @@ test('the camera refocuses one bar before the voice and lands one bar after it',
 
 test('the live performance continues on a shared clock after the fly-in, and holds on pause', () => {
   const d = inward()
-  d.update(ARRIVAL, still)
+  d.update(ARRIVAL)
   const image = () => d.frame(1.6, 900, look).frame.slice()
   assert.ok(d.arrived)
   let highest = 0
@@ -155,24 +149,23 @@ test('the live performance continues on a shared clock after the fly-in, and hol
     assert.equal(f[3], Math.fround(t))
     for (const [idx, value] of [open,width,emphasis,beat].entries()) assert.ok(Math.abs(f[24+idx] - value) < 1e-5)
     highest = Math.max(highest, f[24])
-    d.update(1/60, still)
+    d.update(1/60)
   }
   assert.ok(highest > 0.95, 'the jaw must move')
   const pose = image()
-  d.update(0, { ...still, pitch: 1 })
+  d.update(0)
   assert.deepEqual(image(), pose)
 })
 
-test('leaning around Mr Knuffi reveals parallax without escaping or losing him', () => {
+test('the automatic orbit keeps Mr Knuffi in frame throughout the song', () => {
   for (const aspect of [0.46, 1, 1.6, 2.37]) {
     const d = inward()
-    d.update(ARRIVAL + 1, still)
-    const render = () => d.frame(aspect, 900, look).frame.slice()
-    const start = render()
-    d.drag(1.2, 0.33)
-    for (let i = 0; i < 200; i++) {
-      d.update(1 / 60, { ...still, thrust: -1 })
-      const f = render()
+    d.elapsed = ARRIVAL
+    let travel = 0
+    for (let i = 0; i < refrain * 60; i++) {
+      d.update(1 / 60)
+      const { frame: f } = d.frame(aspect, 900, look)
+      travel = Math.max(travel, Math.abs(f[20]))
       const [x, y, z] = project(f, 0, 1.46, 0)
       assert.ok(Math.abs(x) < 0.12 && Math.abs(y) < 0.12 && z < 8.6)
       const peak = project(f, 0, 2.98, 0.06)
@@ -180,26 +173,21 @@ test('leaning around Mr Knuffi reveals parallax without escaping or losing him',
       assert.ok(peak[1] < 0.94 && toe[1] > -0.93)
       assert.ok(peak[1]-toe[1] >= Math.min(0.62, aspect*1.2))
     }
-    assert.ok(Math.abs(render()[20] - start[20]) > 0.4)
-    assert.ok(d.arrived && !d.steerable)
+    assert.ok(travel > 0.4)
+    assert.ok(d.arrived && d.speedLocked)
     assert.equal(d.rate(0.1), 1)
     assert.equal(d.rate(2), 1)
     assert.equal(d.rate(4), 1)
   }
 })
 
-test('a glance back or up resolves on the first syllable, even on a phone', () => {
-  for (const [yaw, pitch] of [[0, 0], [-1.86, 1.35], [Math.PI, 0], [Math.PI - 0.03, -1.1]]) {
-    const d = inward()
-    d.drag(yaw, pitch)
-    d.update(REFOCUS - 0.1, still)
-    d.update(0.1, still)
-    for (let i = 0; i < 120; i++) d.update(1/60, still)
-    for (const aspect of [0.43, 1.6, 2.33]) {
-      const f = d.frame(aspect, 900, look).frame
-      const [x, y, depth] = project(f, 0, 1.46, 0)
-      assert.ok(depth > 0 && Math.hypot(x, y) < 0.015, 'missed the downbeat ' + [x, y])
-    }
+test('the first syllable lands at the center of the frame, even on a phone', () => {
+  const d = inward()
+  d.elapsed = entrance
+  for (const aspect of [0.43, 1.6, 2.33]) {
+    const f = d.frame(aspect, 900, look).frame
+    const [x, y, depth] = project(f, 0, 1.46, 0)
+    assert.ok(depth > 0 && Math.hypot(x, y) < 0.015, 'missed the downbeat ' + [x, y])
   }
 })
 

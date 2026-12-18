@@ -23,9 +23,9 @@ const server = await createServer({
 let browser
 
 async function setup({ gl, w, h, compact }) {
-  const [{ Flight }, { altitude }, { loadAssets }, { Descent }, { Tides }, backend] = await Promise.all([
+  const [{ Flight }, { altitude }, { loadAssets }, { Descent }, { Tides }, { aim }, backend] = await Promise.all([
     import('/src/flight.ts'), import('/src/render/inspiral.ts'), import('/src/renderer.ts'), import('/src/flight/descent.ts'),
-    import('/src/render/tides.ts'), gl ? import('/src/gl.ts') : import('/src/gpu.ts'),
+    import('/src/render/tides.ts'), import('/tests/flight/view.ts'), gl ? import('/src/gl.ts') : import('/src/gpu.ts'),
   ])
   const canvas = document.createElement('canvas')
   const sample = document.createElement('canvas')
@@ -115,9 +115,10 @@ async function setup({ gl, w, h, compact }) {
   window.imageAt = ({ view, t, back, show, save, surface, radius }) => {
     if (view === 'dive') {
       const d = new Descent([0, 0.26, 0.966])
-      if (back) d.turn()
-      d.update(t, still)
-      engine.descend(d.frame(w / h, h, look).frame)
+      d.elapsed = t
+      const { frame } = d.frame(w / h, h, look)
+      if (back) aim(frame, Math.PI)
+      engine.descend(frame)
     } else {
       exterior(view, t, show, surface, radius)
     }

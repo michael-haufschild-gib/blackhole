@@ -37,7 +37,7 @@ function regions(patch) {
 function wink(canvas, engine, ctx) {
   const { width, height } = canvas
   const fall = new Descent([0, 0.26, 0.966])
-  fall.update(entrance + 10.685, { yaw: 0, pitch: 0 })
+  fall.update(entrance + 10.685)
   const { frame } = fall.frame(width / height, height, [0.35, 1.7])
   const patch = camera(frame, width, height)
   engine.descend(frame)
@@ -124,7 +124,7 @@ export function sampling(canvas, engine) {
   target.height = height
   const ctx = target.getContext('2d', { willReadFrequently: true })
   const fall = new Descent([0, 0.26, 0.966])
-  fall.update(ARRIVAL + 0.08, { yaw: 0, pitch: 0 })
+  fall.update(ARRIVAL + 0.08)
   const { frame } = fall.frame(width / height, height, [0.35, 1.7])
   const areas = regions(camera(frame, width, height))
   const pixel = 7 * 2 * frame[11] / height

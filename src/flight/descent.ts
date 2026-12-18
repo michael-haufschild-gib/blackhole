@@ -1,11 +1,9 @@
-import type { Controls } from '../flight.ts'
 import { entrance, expression, refrain } from '../music/voice.ts'
 import { rightImpact, steps } from '../knuffi/steps.ts'
 import { track } from './track.ts'
-import { arc, basis, clamp, damp, ease, ramp, type Vec } from './geometry.ts'
+import { basis, clamp, ease, ramp, type Vec } from './geometry.ts'
 
-// The fall is a one-way camera ride in local coordinates. Negative Z is
-// always downstream, even when the observer turns toward the outside.
+// The fall follows a fixed camera path. Negative Z is downstream.
 // The ship recedes for three seconds, followed by three seconds of darkness.
 // Switch pipelines inside the interval, leaving time for a slow first draw.
 const lastLight = 3
@@ -52,18 +50,17 @@ function projection(aspect: number, t: number) {
   return ease(open, portrait, ramp(destination-7, destination+0.78, t))
 }
 
-// The stage and the actor use the same foot origin. Before arrival the
-// destination stays put when the observer looks around. Once there the
-// camera can lean around it along a small arc, still looking at the singer.
-function stage(f: Float32Array, t: number, pan: number, tilt: number) {
+// The stage and the actor use the same foot origin. After arrival
+// the camera follows a small arc around the singer.
+function stage(f: Float32Array, t: number) {
   // Keep a continuous countdown across the full approach. Only the
   // performance repeats, so its lighting never flashes on a bar early.
   const since = t - entrance
   const seconds = since < 0 ? since : since % refrain
   const phase = (2*PI/refrain)*seconds
   const dock = ramp(ARRIVAL, ARRIVAL+1.8, t)
-  const yaw = dock*(pan + 0.123*sin(phase*2) + 0.046*sin(phase*5))
-  const pitch = 0.089*ramp(-1, 1.84, since) + dock*(tilt + 0.032*cos(phase*3))
+  const yaw = dock*(0.123*sin(phase*2) + 0.046*sin(phase*5))
+  const pitch = 0.089*ramp(-1, 1.84, since) + dock*(0.032*cos(phase*3))
   // Finish the dolly with a cubic ease into the orbit. The hand
   // and the wink are readable before the first syllable.
   const glide = clamp(2.38 - since, 0, 18)
@@ -97,12 +94,6 @@ function stage(f: Float32Array, t: number, pan: number, tilt: number) {
 export class Descent {
   elapsed = 0
   private shadowClock = 0
-  private heading = 0
-  private elevation = 0
-  private yaw = 0
-  private pitch = 0
-  private pan = 0
-  private tilt = 0
   private data = new Float32Array(36)
 
   constructor(entry: Vec) {
@@ -112,8 +103,7 @@ export class Descent {
   get afterglow() { return ramp(lastLight, 0, this.elapsed) }
   get emerging() { return chapter(this.elapsed) < 6.4 }
   get arrived() { return this.elapsed >= ARRIVAL }
-  get steerable() { return this.elapsed < REFOCUS }
-  get behind() { return Math.cos(this.heading) < 0 }
+  get speedLocked() { return this.elapsed >= REFOCUS }
 
   // Resolve time dilation before the first syllable. Keep the song at
   // its natural tempo without changing the user's exterior time scale.
@@ -123,7 +113,7 @@ export class Descent {
 
   step(seconds: number, rate: number, ready: boolean) {
     if (!seconds || this.elapsed >= FIRST_LIGHT) {
-      return Math.min(seconds, this.steerable ? FLIGHT_STEP : STAGE_STEP) * rate
+      return Math.min(seconds, this.speedLocked ? STAGE_STEP : FLIGHT_STEP) * rate
     }
     // A 4× frame can straddle both last light and the renderer
     // switch. Count only its capped time and wait at the switch.
@@ -139,47 +129,18 @@ export class Descent {
     return Math.min(FLIGHT_STEP * rate, until - this.elapsed)
   }
 
-  turn() {
-    if (!this.steerable) return
-    this.heading = this.behind ? 0 : Math.PI
-    this.elevation = 0
-  }
-
-  drag(dx: number, dy: number) {
-    if (this.arrived) {
-      this.pan = clamp(this.pan - dx, -0.63, 0.63)
-      this.tilt = clamp(this.tilt + dy, -0.12, 0.28)
-    } else if (this.steerable) {
-      this.heading = arc(this.heading - dx)
-      this.elevation = clamp(this.elevation + dy, -1.53, 1.53)
-    }
-  }
-
-  update(dt: number, c: Controls) {
+  update(dt: number) {
     this.elapsed += dt
-    // A slow display can advance the performance by more than one
-    // steering step. Keep the old limit for look input and pan damping.
-    if (!this.steerable) dt = Math.min(dt, FLIGHT_STEP)
-    this.drag(c.yaw * dt * 1.5, c.pitch * dt * 1.3)
-    if (this.arrived) {
-      this.pan *= Math.exp(-0.48 * dt)
-      this.tilt *= Math.exp(-0.67 * dt)
-    } else if (this.steerable) {
-      const easing = damp(7, dt)
-      this.yaw = arc(this.yaw + arc(this.heading - this.yaw) * easing)
-      this.pitch += (this.elevation - this.pitch) * easing
-    }
   }
 
   frame(aspect: number, height: number, look: number[]) {
     const f = this.data
     const elapsed = this.elapsed
     const t = Math.max(1, chapter(elapsed))
-    const freedom = ramp(CROSSING, CROSSING+0.46, elapsed) * (1 - ramp(REFOCUS, entrance, elapsed))
-    const camera = stage(f, elapsed, this.pan, this.tilt)
+    const camera = stage(f, elapsed)
     const turn = 0.246*sin(0.33*t-0.68) - 0.093*cos(0.26*t)
     const roll = bank(elapsed) + turn*(ramp(37,46,t)-ramp(65,destination-7,t))
-    const axes = basis(this.yaw*freedom + camera.yaw, this.pitch*freedom + camera.pitch, roll)
+    const axes = basis(camera.yaw, camera.pitch, roll)
     f[3] = elapsed
     f[32] = -t // negative chapter position marks an interior exposure
     f.set(axes.right, 4)

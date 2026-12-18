@@ -3,13 +3,14 @@ import { test } from 'node:test'
 import { Descent } from '../../src/flight/descent.ts'
 import { basis } from '../../src/flight/geometry.ts'
 import { drawMotes } from '../../src/render/motes.ts'
+import { aim } from './view.ts'
 
 function camera(time: number, width: number, height: number, turn = 0, tilt = 0) {
   const ride = new Descent([0, 0.26, 0.966])
-  ride.drag(turn, tilt)
-  ride.update(2, { thrust: 0, turn: 0, rise: 0, yaw: 0, pitch: 0, boost: false })
   ride.elapsed = time
-  return ride.frame(width / height, height, [0.35, 1.7]).frame
+  const { frame } = ride.frame(width / height, height, [0.35, 1.7])
+  if (turn || tilt) aim(frame, -turn, tilt)
+  return frame
 }
 
 // Decode firstVertex exactly as the instanced shader does. Every

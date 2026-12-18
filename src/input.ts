@@ -24,7 +24,6 @@ function keyboard(hud: Hud, flight: Flight) {
     Digit3: () => hud.setMode('tour'),
     Space: () => hud.togglePause(),
     KeyC: () => hud.cycleCamera(),
-    KeyB: () => flight.descent?.turn(),
     KeyF: () => hud.toggleFullscreen(),
     KeyM: () => hud.toggleSound(),
     KeyH: () => hud.setHidden(!hud.hidden),
@@ -35,7 +34,7 @@ function keyboard(hud: Hud, flight: Flight) {
     if (e.code === 'Space' && e.target instanceof HTMLButtonElement && e.target.matches(':focus-visible'))
       return
     if (axes.has(e.code)) {
-      if (!hud.paused) keys.add(e.code)
+      if (!hud.paused && !flight.descent) keys.add(e.code)
       e.preventDefault()
     } else if (actions[e.code]) {
       if (!e.repeat) actions[e.code]()
@@ -153,13 +152,11 @@ function gestures(canvas: HTMLCanvasElement, hud: Hud, flight: Flight) {
     if (!points.size) {
       scale = 1 / Math.max(500, canvas.clientHeight)
       dragging = false
-      // Releasing an exterior drag during the fade is not a request
-      // to bring the controls back.
       reveal = hud.hidden || !!flight.descent
     } else dragging = true // A pinch can never be a tap to restore the HUD.
     canvas.setPointerCapture(e.pointerId)
     points.set(e.pointerId, [e.clientX, e.clientY])
-    canvas.classList.add('dragging')
+    if (!flight.descent) canvas.classList.add('dragging')
   }
   canvas.onpointermove = (e) => {
     const p = points.get(e.pointerId)
@@ -173,7 +170,7 @@ function gestures(canvas: HTMLCanvasElement, hud: Hud, flight: Flight) {
     const start = points.size === 2 ? separation() : 0
     p[0] = e.clientX
     p[1] = e.clientY
-    if (hud.paused) return
+    if (hud.paused || flight.descent) return
     if (start > 5) flight.zoom(Math.log(start / Math.max(5, separation())))
     else if (points.size === 1) {
       if (flight.mode === 'start') flight.drag(dx * scale * 2, dy * scale * 1.16)

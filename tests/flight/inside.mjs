@@ -2,6 +2,7 @@ import { Vault, vaultPrefix } from '../../src/render/vault.ts'
 import { entrance } from '../../src/music/voice.ts'
 import { Descent } from '../../src/flight/descent.ts'
 import { remnant } from './remnant.mjs'
+import { aim } from './view.ts'
 
 // A ray exactly across the path separates front and rear hemispheres.
 // Move one column through that plane by just 1/128 of a pixel.
@@ -89,9 +90,9 @@ function passing(canvas, engine, ctx, direction) {
 function unfolding(canvas, engine, ctx, offset, rear) {
   const { width, height } = canvas
   const fall = new Descent([0, 0.26, 0.966])
-  if (rear) fall.turn()
-  fall.update(entrance + offset, { yaw: 0, pitch: 0 })
+  fall.elapsed = entrance + offset
   const { frame } = fall.frame(width / height, height, [0.35, 1.7])
+  if (rear) aim(frame, Math.PI)
   engine.descend(frame)
   ctx.drawImage(canvas, 0, 0)
   return outerLight(ctx.getImageData(0, 0, width, height).data, width, height)
@@ -114,13 +115,11 @@ function outerLight(p, width, height) {
 function exposure(canvas, engine, ctx, time, yaw = 0) {
   const { width, height } = canvas
   const d = new Descent([0, 0.26, 0.966])
-  if (yaw) {
-    d.drag(yaw, 0)
-    d.update(2, { yaw: 0, pitch: 0 })
-  }
   const [a, b, c] = [-1, 0, 1].map(offset => {
     d.elapsed = time + offset / 60
-    engine.descend(d.frame(width / height, height, [0.35, 1.7]).frame)
+    const { frame } = d.frame(width / height, height, [0.35, 1.7])
+    if (yaw) aim(frame, -yaw)
+    engine.descend(frame)
     ctx.drawImage(canvas, 0, 0)
     return ctx.getImageData(0, 0, width, height).data
   })

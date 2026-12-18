@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { Flight, type Controls } from '../src/flight.ts'
 import { TOUR_LEAD_IN, TOUR_DURATION } from '../src/flight/tour.ts'
-import { ARRIVAL, CROSSING, REFOCUS } from '../src/flight/descent.ts'
+import { ARRIVAL, CROSSING } from '../src/flight/descent.ts'
 import { entrance, refrain } from '../src/music/voice.ts'
 import { Tides } from '../src/render/tides.ts'
 import { AutoScale } from '../src/render/resolution.ts'
@@ -128,29 +128,26 @@ test('only a reset can end the fall', () => {
   assert.equal(f.mode, 'start')
 })
 
-test('look behind, drag and arrow steering rotate the view without changing progress', () => {
-  const f = new Flight()
-  f.select('free')
-  fly(f, 14 + CROSSING, inward)
-  const d = f.descent!
-  const render = () => f.frame(1.6, 900, look)
-  assert.equal(render().ship, null)
-  assert.ok(render().frame[14] < -0.99)
-  d.turn()
-  fly(f, 1.6)
-  assert.ok(render().frame[14] > 0.99)
-  const before = render().frame.slice()
-  f.update(0, { ...inward, yaw: 1, pitch: 0, turn: 0, rise: 0 })
-  assert.deepEqual(render().frame, before)
-  f.drag(Math.PI, 0)
-  fly(f, 1)
-  assert.ok(render().frame[14] < -0.99)
-  fly(f, 2.25, { yaw: 1 })
-  assert.ok(render().frame[14] > 0.9)
-  fly(f, entrance + refrain - d.elapsed, { thrust: -1 })
-  assert.ok(d.arrived)
-  assert.ok(render().frame.every(Number.isFinite))
-  assert.equal(f.descent, d)
+test('steering cannot change the guided camera from entry through the performance', () => {
+  const guided = new Flight(), steered = new Flight()
+  for (const f of [guided, steered]) {
+    f.preset('dive', 1.6)
+    fly(f, 3)
+    assert.ok(f.descent && f.descent.elapsed < CROSSING)
+  }
+  const input = { yaw: 1, pitch: -1, turn: 1, rise: -1, thrust: -1, boost: true }
+  const render = (f: Flight) => f.frame(1.6, 900, look)
+  for (const time of [CROSSING, 10, 120, entrance, ARRIVAL + 3, ARRIVAL + refrain]) {
+    steered.drag(Math.PI, 1)
+    steered.zoom(0.6)
+    const dt = time - guided.descent!.elapsed
+    fly(guided, dt)
+    fly(steered, dt, input)
+    assert.deepEqual(render(steered).frame, render(guided).frame, 'input changed the tour at ' + time)
+  }
+  assert.ok(steered.descent?.arrived)
+  assert.equal(render(steered).ship, null)
+  assert.ok(render(steered).frame.every(Number.isFinite))
 })
 
 test('preview links use an actual fly-in and a fixed, level frontal view of the entire disk', () => {
@@ -416,27 +413,4 @@ function checkDisruption(latitude: number) {
 
 test('the stream stays bound, stretches under differential rotation and settles at the disk', () => {
   for (const latitude of [0, 0.43, -0.34, -1.52, 1.49]) checkDisruption(latitude)
-})
-
-test('the last approach takes the shortest turn after repeated looks around', () => {
-  const f = new Flight()
-  f.preset('dive', 1.6)
-  fly(f, 3)
-  const d = f.descent!
-  while (d.elapsed < REFOCUS) fly(f, 1 / 60, { yaw: 1 })
-  function yaw() {
-    const { frame } = f.frame(1.6, 900, look)
-    return Math.atan2(-frame[12], -frame[14])
-  }
-  let angle = yaw(), travel = 0
-  while (d.elapsed < ARRIVAL - 1) {
-    d.turn()
-    f.drag(0.53, 0)
-    fly(f, 1 / 60, { yaw: 1 })
-    const delta = yaw() - angle
-    travel += Math.abs(Math.atan2(Math.sin(delta), Math.cos(delta)))
-    angle = yaw()
-  }
-  assert.ok(travel <= Math.PI + 1e-5)
-  assert.equal(Math.abs(angle), 0)
 })

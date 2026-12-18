@@ -1,6 +1,7 @@
 import { Vault, mergerStart as offset } from '../../src/render/vault.ts'
 import { Descent } from '../../src/flight/descent.ts'
 import { journey } from '../../src/music/journey.ts'
+import { aim } from './view.ts'
 
 // Reproject the uploaded orbits into the real rolling camera, including
 // the compact field of view. The chamber looks downstream along +Z.
@@ -105,11 +106,11 @@ function wings({ data, focal, at }) {
 function passage(canvas, engine, ctx) {
   const { width, height } = canvas
   const camera = new Descent([0, 0.26, 0.966])
-  camera.drag(-Math.PI/2, 0)
-  camera.update(2, { yaw: 0, pitch: 0 })
   const light = [-0.5, 0, 0.5].map(delta => {
     camera.elapsed = (journey.front+delta)*journey.beat
-    engine.descend(camera.frame(width/height, height, [0.35, 1.7]).frame)
+    const { frame } = camera.frame(width/height, height, [0.35, 1.7])
+    aim(frame, Math.PI/2)
+    engine.descend(frame)
     ctx.drawImage(canvas, 0, 0)
     const { data } = ctx.getImageData(0, 0, width, height)
     let ahead = 0, behind = 0

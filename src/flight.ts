@@ -208,8 +208,7 @@ export class Flight {
   }
 
   drag(dx: number, dy: number) {
-    if (this.descent) return this.descent.drag(dx, dy)
-    if (!dx && !dy) return
+    if (this.descent || (!dx && !dy)) return
     this.inbound = false
     if (this.touring) this.select('free')
     this.chase.steer(dx, dy)
@@ -347,11 +346,11 @@ export class Flight {
     return this.director.advance(dt, age, rate)
   }
 
-  private fall(dive: Descent, dt: number, c: Controls) {
+  private fall(dive: Descent, dt: number) {
     // Commit to the fall at the last supported radius. The actual gas,
     // ship and orbital camera keep moving until the lens goes dark.
     const step = Math.min(dt, CROSSING - dive.elapsed)
-    dive.update(dt, c)
+    dive.update(dt)
     if (step <= 0) return
     this.time += step * this.orbitRate
     this.chase.advance(step, this.touring ? this.director.position : undefined)
@@ -365,7 +364,7 @@ export class Flight {
 
   update(dt: number, c: Controls, age = Infinity, rate = 1) {
     if (!dt) return
-    if (this.descent) return this.fall(this.descent, dt, c)
+    if (this.descent) return this.fall(this.descent, dt)
     const steering = isSteering(c)
     if (steering) this.inbound = false
     if (this.inbound) c = { ...c, thrust: 1, boost: true }

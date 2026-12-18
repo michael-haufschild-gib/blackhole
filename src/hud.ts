@@ -1,7 +1,6 @@
 import {
   ArrowDown,
   ArrowRight,
-  ArrowLeftRight,
   ArrowUp,
   Camera as CameraIcon,
   Check,
@@ -71,9 +70,7 @@ const touchControls = {
   tour: 'Drag or pinch to take over. The flight stick appears in Free Flight.',
 }
 
-// Dragging during the automatic approach cancels it. Once inside,
-// looking around replaces steering and the flight menu is unavailable.
-const afterEntry = [Move, 'Drag after entry'] as const
+const afterEntry = [Route, 'Tour after entry'] as const
 const launchGuide = {
   start: [[Move, 'Drag to rotate'], [Mouse, 'Scroll to zoom'], [MoveDiagonal, 'Pinch to zoom']],
   free: [[Move, 'Drag to look'], ['WASD', 'Fly and turn'], [Joystick, 'Stick to fly']],
@@ -148,8 +145,6 @@ export class Hud {
       button.prepend(icon(modeIcons[mode]))
       button.onclick = () => this.setMode(mode)
     })
-    byId('turn').prepend(icon(ArrowLeftRight))
-    byId('turn').onclick = () => this.flight.descent?.turn()
     byId('restart').append(icon(RotateCcw))
     byId('restart').onclick = () => this.reset()
     byId('hide').append(icon(EyeOff))
@@ -213,7 +208,7 @@ export class Hud {
     else byId('motion-tip').hidden = true
     tip('desktop-tip', desktop)
     tip('touch-tip', hiddenStick ? [Pointer, 'Tap to show controls'] : touch)
-    tip('shortcut-tip', dive ? ['B', 'Look back'] : ['?', 'Controls'])
+    tip('shortcut-tip', dive ? ['R', 'Reset'] : ['?', 'Controls'])
     button.append(icon(ArrowRight))
     preference.prepend(icon(Volume2))
     preference.onclick = () => {
@@ -422,8 +417,7 @@ export class Hud {
     }
     if (!body.dataset.descent) {
       this.close()
-      // Keep an active look gesture. The descent ignores thrust and
-      // reset clears the held flight controls before returning outside.
+      this.onInterrupt?.()
       this.handoff(true)
       this.syncFlight()
     }
@@ -435,11 +429,7 @@ export class Hud {
       byId('space').setAttribute('aria-description', 'Press R to reset flight.')
     }
     // The live performance stays at 1×. Keep the chosen speed for replay.
-    byId('playback-speed').hidden = !dive.steerable
-    byId('turn').hidden = !dive.steerable
-    const action = dive.behind ? 'Look ahead' : 'Look back'
-    write(byId('turn').querySelector('span')!, action)
-    byId('turn').title = action + ' (B)'
+    byId('playback-speed').hidden = dive.speedLocked
     return true
   }
 

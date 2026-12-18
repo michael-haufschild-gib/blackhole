@@ -1,5 +1,6 @@
 #space { touch-action: none; cursor: grab; }
 #space.dragging { cursor: grabbing; }
+[data-descent] #space { cursor: default; }
 .hud-hidden #space { cursor: none; }
 #boot {
   position: fixed; inset:0; z-index:99; display:grid; place-content:center; justify-items:center; gap:24px;
@@ -78,15 +79,14 @@
   position: absolute;
   inset-inline: var(--side);
   bottom: var(--base);
-  gap: 8px;
-  justify-content: center;
+  justify-content: flex-end;
 }
 /* Keep the exterior controls in place while the lens clears. They
    become inert on entry, even before the opacity reaches zero. */
 body[data-descent] #hud::before { opacity: 0; }
 /* A parked pointer must not keep the scene lit or trigger an
    invisible action. Tab, Escape or a tap can reveal the controls. */
-body[data-descent="crossing"] #space:not(.dragging) { cursor: none; }
+body[data-descent="crossing"] #space { cursor: none; }
 body[data-descent="crossing"] #hud:not(:focus-within) { opacity: 0; }
 body[data-descent="crossing"] #hud:not(:focus-within) button { pointer-events: none; }
 /* The new controls share the old selector’s place. Keep them out of
@@ -117,7 +117,6 @@ body[data-descent] :is(#settings-button, #help) {
   body[data-descent="inside"] #fall-controls { animation: fall-in 280ms backwards; }
   @keyframes fall-in { from { opacity: 0; visibility: hidden; } }
 }
-body[data-descent="arrival"] #turn { display: none; }
 body[data-descent] #fall-controls { display: flex; }
 body[data-descent] { background: black; }
 #fall-controls button { background: #06070988; backdrop-filter: blur(14px); }
@@ -126,7 +125,6 @@ body[data-descent] { background: black; }
 @media (hover: hover) {
   #fall-controls button:hover { background: #25262bbf; }
 }
-body[data-descent="arrival"] #fall-controls { justify-content: flex-end; }
 
 /* Keep the rim and its reflection visible between the wordmark and the flight guide. */
 #launch {

@@ -126,14 +126,13 @@ test('a slow display applies the same capped step before and after a visual spee
 // in capped steps while audio callbacks continue at 60 Hz.
 function delayedCrossing() {
   const dive = new Descent([0, 0, 1])
-  const idle = { thrust: 0, turn: 0, rise: 0, pitch: 0, yaw: 0, boost: false }
   const music = new Playback()
   const frames = []
   let previous = HORIZON
   for (let i = 0; i <= 90; i++) {
     const rate = dive.rate(4)
     const travel = dive.step(i ? 1 / 60 : 0, rate, i > 60)
-    dive.update(travel, idle)
+    dive.update(travel)
     const scene = music.read({ ...free, descent: dive.elapsed, rate }, i / 60)
     const cue = position(scene)!
     frames.push({ screen: dive.elapsed, travel, advance: cue - previous })

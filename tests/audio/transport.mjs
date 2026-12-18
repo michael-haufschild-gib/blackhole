@@ -192,7 +192,7 @@ async function measureClock(crossing) {
   // Let the real camera accelerate back to normal speed. The middle A
   // continues through the whole ramp. A display slower than 2 fps
   // should still be following it without attacking the same chord.
-  const { Descent, REFOCUS, FLIGHT_STEP, STAGE_STEP } = await import('/src/flight/descent.ts')
+  const { Descent, REFOCUS, FLIGHT_STEP } = await import('/src/flight/descent.ts')
   function approach(start, rate, fps) {
     score.update(scene('orbit', 0), start - 1)
     const from = events.length
@@ -202,8 +202,7 @@ async function measureClock(crossing) {
     while (d.elapsed < entrance) {
       const speed = d.rate(rate)
       score.update(dive(d.elapsed, speed), now)
-      const cap = d.steerable ? FLIGHT_STEP : STAGE_STEP
-      d.update(Math.min(1 / fps, cap) * speed, { yaw: 0, pitch: 0 })
+      d.update(d.step(1 / fps, speed, true))
       now += 1 / fps
     }
     const notes = instruments(from)
@@ -282,9 +281,9 @@ async function independent() {
     for (let i = 0; dive.elapsed < entrance + 6; i++) {
       const now = i / 30
       const rate = dive.rate(speed)
-      if (!dive.steerable) first ??= now + entrance - dive.elapsed
+      if (dive.speedLocked) first ??= now + entrance - dive.elapsed
       score.update({ ...base, descent: dive.elapsed, rate }, now)
-      dive.update(rate / 30, { yaw: 0, pitch: 0 })
+      dive.update(rate / 30)
     }
     const line = heard.filter(t => t < first + 6 - 1e-6)
     const drift = line.map((t, i) => Math.abs(t - first - (expected[i]?.at ?? 0)))

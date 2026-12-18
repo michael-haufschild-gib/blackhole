@@ -108,13 +108,13 @@ test('a syllable on an exact scheduling boundary survives later refrains', () =>
   assert.equal(notes[0][1].part, 'solo')
 })
 
-test('a slow stage frame advances the singer without multiplying the camera input', () => {
+test('stage camera and singer stay in sync across different frame rates', () => {
   const camera = (step: number) => {
     const dive = new Descent([0, 0, 1])
     dive.elapsed = ARRIVAL + 2 - step
-    dive.update(step, { thrust: 0, pitch: 0.5, yaw: 1, turn: 0, rise: 0, boost: false })
+    dive.update(step)
     assert.equal(dive.elapsed, ARRIVAL + 2)
-    return dive.frame(1.6, 800, [0.35, 1.7]).frame.slice(20, 24)
+    return dive.frame(1.6, 800, [0.35, 1.7]).frame.slice(18, 28)
   }
   assert.deepEqual(camera(0.5), camera(0.065))
 })
